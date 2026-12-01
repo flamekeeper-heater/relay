@@ -91,14 +91,14 @@ DELETE /v1/app/<id>/push                 the same header, no body
 POST   /v1/app/<id>/push/activity/end    the same header
 ```
 
-The PUT body is a JSON object of at most 1024 bytes with only these keys. It **replaces** the
+The PUT body is a JSON object of at most 4096 bytes with only these keys. It **replaces** the
 slot's registration: a key left out (or `null`) is unset. `env` and at least one of the three
 tokens are required; to remove everything, DELETE.
 
 | Key | Value |
 |---|---|
 | `env` | `"sandbox"` or `"production"` |
-| `device` | the APNs device token (alerts), lowercase hex of 32-100 bytes |
+| `device` | the APNs device token (alerts), lowercase hex of 32-256 bytes |
 | `offlineAfter` | minutes before a "heater offline" push: 0 (off, the default), 30, 60, 180, 720 or 1440 |
 | `startToken` | the Live Activity push-to-start token (iOS 17.2+), hex as `device` |
 | `activityToken` | the update token of the phone's current card for this board, hex as `device` |

@@ -10,7 +10,7 @@ import type { ApnsEnv } from './types';
 const OFFLINE_CHOICES: readonly unknown[] = [0, 30, 60, 180, 720, 1440];
 
 /** The longest registration body, in bytes. */
-export const REGISTRATION_MAX = 1024;
+export const REGISTRATION_MAX = 4096;
 
 /** What a PUT registers: the whole registration. A key left out is null (or 0 for `offlineAfter`). */
 export interface RegistrationBody {
@@ -24,8 +24,8 @@ export interface RegistrationBody {
   iosVersion: string | null;
 }
 
-/** An APNs token: 32 to 100 whole bytes, as lowercase hex. */
-const TOKEN = /^(?:[0-9a-f]{2}){32,100}$/;
+/** An APNs token: 32 to 256 whole bytes, as lowercase hex (Apple fixes no length; a simulator's push-to-start token is 128). */
+const TOKEN = /^(?:[0-9a-f]{2}){32,256}$/;
 const IOS_VERSION = /^\d{1,3}(?:\.\d{1,3}){1,2}$/;
 const UTC_MAX = 0xffffffff;
 
