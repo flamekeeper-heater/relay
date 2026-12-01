@@ -1,7 +1,8 @@
 // A phone's push registration calls, authenticated with `Authorization: Bearer <base64url of its
 // relay token T>`: `PUT /v1/app/<id>/push` replaces its registration with the JSON body, `DELETE`
-// removes it, `POST /v1/app/<id>/push/activity/end` says its card ended. The board's room keeps one
-// row per roster slot.
+// removes it, `POST /v1/app/<id>/push/activity/end` says its card ended, and `PUT` / `DELETE
+// /v1/app/<id>/push/widgets` set or clear its widget and control tokens (the widget extension calls
+// it alone). The board's room keeps one row per roster slot, and the widget tokens apart.
 
 import { TOKEN_BYTES } from '../wire';
 import type { ApnsEnv } from './types';
@@ -29,7 +30,7 @@ const TOKEN = /^(?:[0-9a-f]{2}){32,256}$/;
 const IOS_VERSION = /^\d{1,3}(?:\.\d{1,3}){1,2}$/;
 const UTC_MAX = 0xffffffff;
 
-const isToken = (x: unknown): x is string => typeof x === 'string' && TOKEN.test(x);
+export const isToken = (x: unknown): x is string => typeof x === 'string' && TOKEN.test(x);
 const orNull = <T>(x: unknown, ok: (x: unknown) => x is T): T | null | undefined => (x === undefined || x === null ? null : ok(x) ? x : undefined);
 
 function jsonObject(body: string): Record<string, unknown> | null {
@@ -71,6 +72,29 @@ export function parseRegistration(body: string): RegistrationBody | null {
     activityStartedAt: activityToken === null ? null : startedAt,
     iosVersion,
   };
+}
+
+/** The most control tokens a phone registers (one per control kind). */
+export const CONTROL_TOKENS_MAX = 4;
+
+/** What a widgets PUT registers: the slot's widget token and control tokens, all replaced. */
+export interface WidgetsBody {
+  env: ApnsEnv;
+  widgetToken: string | null;
+  controlTokens: string[];
+}
+
+/** The widget and control tokens in a PUT body, or null: `env` and at least one token are required. */
+export function parseWidgets(body: string): WidgetsBody | null {
+  const o = jsonObject(body);
+  if (!o || !onlyKeys(o, ['env', 'widgetToken', 'controlTokens'])) return null;
+  const widgetToken = orNull(o.widgetToken, isToken);
+  const controls = o.controlTokens ?? [];
+  if (o.env !== 'sandbox' && o.env !== 'production') return null;
+  if (widgetToken === undefined || !Array.isArray(controls) || controls.length > CONTROL_TOKENS_MAX || !controls.every(isToken)) return null;
+  const controlTokens = [...new Set(controls)];
+  if (widgetToken === null && controlTokens.length === 0) return null;
+  return { env: o.env, widgetToken, controlTokens };
 }
 
 /**

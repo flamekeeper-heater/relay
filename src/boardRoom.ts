@@ -6,12 +6,13 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import { verifyBoardAuth } from './auth';
-import { fromHex, sha256, toHex } from './bytes';
+import { base64, fromHex, sha256, toHex } from './bytes';
 import { type Env, pushAvailable } from './index';
 import { type AlertMessage, apnsForBlob, apnsForOffline } from './push/apnsMessage';
 import { LOST_END_S, LOST_UPDATE_S, endDismissalS, lateEndRequest, liveRequests, lostContactRequests } from './push/live';
-import { REGISTRATION_MAX, parseBearer, parseCardEnd, parseRegistration } from './push/registry';
-import type { ApnsItem, ApnsOutcome, PushSend, Registration, Send } from './push/types';
+import { REGISTRATION_MAX, parseBearer, parseCardEnd, parseRegistration, parseWidgets } from './push/registry';
+import type { ApnsItem, ApnsOutcome, PushSend, Registration, Send, TokenKind } from './push/types';
+import { WIDGETS_GAP_S, widgetRequests } from './push/widgets';
 import { Store } from './store';
 import {
   CHALLENGE_BYTES,
@@ -98,7 +99,8 @@ export class BoardRoom extends DurableObject<Env> {
     const url = new URL(request.url);
     const path = parsePath(url.pathname);
     if (!path) return new Response('Not found', { status: 404 });
-    if (path.role === 'push' || path.role === 'cardEnd') return this.registrationCall(request, path.role);
+    if (path.role === 'live') return this.liveCall(request);
+    if (path.role === 'push' || path.role === 'cardEnd' || path.role === 'widgets') return this.registrationCall(request, path.role);
     const pair = new WebSocketPair();
     const ws = pair[1];
     this.ctx.acceptWebSocket(ws, [path.role]);
@@ -150,6 +152,8 @@ export class BoardRoom extends DurableObject<Env> {
     }
     const board = this.board();
     if (board && now >= this.heard(board) + SILENT_MS) this.boardSilent(board);
+    const due = this.store.meta('widgets_due');
+    if (due !== null && now >= due * 1000) await this.sendWidgets(Math.floor(now / 1000));
     const seen = this.store.meta('last_seen');
     if (seen !== null && !this.board()) {
       if (now >= seen * 1000 + FORGET_MS) {
@@ -220,11 +224,14 @@ export class BoardRoom extends DurableObject<Env> {
     const now = this.clock();
     attach(ws, { ...a, authedAt: now });
     this.store.setMeta('last_seen', Math.floor(now / 1000));
+    // Back after the phones were told of lost contact: their widgets learn it too.
+    const wasLost = (this.store.meta('lost_stage') ?? 0) >= 1;
     // A new absence starts clean: the next one says "offline" and "lost contact" again.
     this.store.setMeta('lost_stage', null);
     this.store.setOfflineSent(this.store.registrations().map((r) => r.slot), false);
     await this.scheduleAlarm();
     this.log('board in');
+    if (wasLost) await this.nudgeWidgets(Math.floor(now / 1000), false);
   }
 
   /** The signed-in board socket, if any. */
@@ -350,8 +357,8 @@ export class BoardRoom extends DurableObject<Env> {
    * authenticated by its relay token: the slot is the one whose roster hash the token matches, so
    * only a phone the board paired can register, and only for itself.
    */
-  private async registrationCall(request: Request, role: 'push' | 'cardEnd'): Promise<Response> {
-    const allow = role === 'push' ? ['PUT', 'DELETE'] : ['POST'];
+  private async registrationCall(request: Request, role: 'push' | 'cardEnd' | 'widgets'): Promise<Response> {
+    const allow = role === 'cardEnd' ? ['POST'] : ['PUT', 'DELETE'];
     if (!allow.includes(request.method)) return reply(405, 'Method not allowed', { Allow: allow.join(', ') });
     if (Number(request.headers.get('Content-Length') ?? 0) > REGISTRATION_MAX) return reply(413, 'Too large');
     const body = await request.text();
@@ -381,6 +388,14 @@ export class BoardRoom extends DurableObject<Env> {
         if (end.dismissed && run !== null) this.store.setNoStart(slot, run);
       }
       this.log('card ended', { slot, dismissed: end.dismissed });
+    } else if (role === 'widgets' && request.method === 'DELETE') {
+      this.store.deleteWidgetTokens(slot);
+      this.log('widget tokens removed', { slot });
+    } else if (role === 'widgets') {
+      const w = parseWidgets(body);
+      if (!w) return reply(400, 'Bad registration');
+      this.store.putWidgetTokens(slot, w);
+      this.log('widget tokens set', { slot, widget: w.widgetToken !== null, controls: w.controlTokens.length });
     } else if (request.method === 'DELETE') {
       this.store.deleteRegistration(slot);
       this.log('registration removed', { slot });
@@ -392,9 +407,39 @@ export class BoardRoom extends DurableObject<Env> {
       if (r.activityToken && r.activityToken !== old?.activity_token) late = this.lateEnd(slot);
     }
     if (late) await this.deliver('late end', [late]);
-    // While the board is away, a new offline delay or a new card moves the room's deadlines.
+    // While the board is away, a new offline delay, card or widget token moves the room's deadlines.
     if (!this.board()) await this.scheduleAlarm();
     return new Response(null, { status: 204 });
+  }
+
+  /**
+   * A phone's `GET` of the board's last live record, for its widgets: only to a phone with widget or
+   * control tokens (its live card and widgets switch is on); 204 to another, or before any LIVE.
+   */
+  private async liveCall(request: Request): Promise<Response> {
+    if (request.method !== 'GET') return reply(405, 'Method not allowed', { Allow: 'GET' });
+    const token = parseBearer(request.headers.get('Authorization'));
+    const hash = token && (await sha256(token));
+    const slot = hash && this.store.slotOf(hash);
+    if (slot === null) {
+      this.log('live refused', { code: 401 });
+      await this.scheduleAlarm(); // a room no board signed in to keeps nothing
+      return reply(401, 'Unauthorized');
+    }
+    const noStore = { 'Cache-Control': 'no-store' };
+    const last = this.store.liveLast();
+    const record = this.store.record();
+    const on = this.store.widgetTokens().some((t) => t.slot === slot);
+    if (!last || !record || !on) return new Response(null, { status: 204, headers: noStore });
+    const body = {
+      record: base64(record),
+      event: LIVE_EVENT_NAMES[last.event],
+      run: last.run,
+      receivedAt: last.at,
+      online: this.board() !== null,
+      lastSeen: this.store.meta('last_seen'),
+    };
+    return Response.json(body, { headers: noStore });
   }
 
   // Pushes.
@@ -444,12 +489,42 @@ export class BoardRoom extends DurableObject<Env> {
     this.store.setMeta('live_run', ended ? null : l.run);
     this.store.setMeta('live_ended', ended ? nowS : null);
     this.store.setMeta('live_end_until', ended ? nowS + endDismissalS(l) : null);
-    this.store.setRecord(l.record);
+    this.store.setRecord(l.record, { event: l.event, run: l.run, at: nowS });
     const sends = liveRequests(l, this.store.registrations(), this.id, nowS);
     const what = `live ${LIVE_EVENT_NAMES[l.event]}`;
     const outcomes = await this.deliver(what, sends, { slots: [0, 1, 2, 3, 4, 5, 6, 7].filter((s) => l.slots & (1 << s)) });
     const next = sends.flatMap((s, i) => (s.next && outcomes[i] === 'sent' ? [s.next] : []));
     if (next.length > 0) await this.deliver(`${what}, old cards`, next);
+    // Widgets: a run's start and end at once, an important update paced; never the heartbeat.
+    if (l.event !== LiveEvent.update || l.important) await this.nudgeWidgets(nowS, l.event !== LiveEvent.update);
+  }
+
+  /**
+   * Tells the phones' widgets and controls the board's state changed: at once when `now` (a run's
+   * start or end) or 5 minutes after the last time; sooner, it is held back to then (the alarm).
+   */
+  private async nudgeWidgets(nowS: number, now: boolean): Promise<void> {
+    const sent = this.store.meta('widgets_sent');
+    if (now || sent === null || nowS >= sent + WIDGETS_GAP_S) {
+      await this.sendWidgets(nowS);
+    } else if (this.store.meta('widgets_due') === null) {
+      this.store.setMeta('widgets_due', sent + WIDGETS_GAP_S);
+      await this.scheduleAlarm();
+    }
+  }
+
+  /** The widget and control pushes, to every phone with such tokens (its widgets switch is on). */
+  private async sendWidgets(nowS: number): Promise<void> {
+    this.store.setMeta('widgets_due', null);
+    const sends = widgetRequests(this.store.widgetTokens(), this.id, nowS);
+    if (sends.length === 0) return;
+    this.store.setMeta('widgets_sent', nowS);
+    await this.deliver('widgets', sends);
+  }
+
+  /** Whether a phone has a widget or control token. */
+  private widgetsWaiting(): boolean {
+    return this.store.widgetTokens().length > 0;
   }
 
   /**
@@ -465,23 +540,27 @@ export class BoardRoom extends DurableObject<Env> {
   }
 
   /**
-   * The board is still away and phones have its live cards: at 10 minutes an update saying since
-   * when (`relay.lostAt` = last seen), at 60 minutes the cards' end. Once each per absence.
+   * The board is still away and phones have its live cards or widgets: at 10 minutes an update
+   * saying since when (`relay.lostAt` = last seen) and a widget push, at 60 minutes the cards' end.
+   * Once each per absence.
    */
   private async lostContact(now: number, seen: number): Promise<void> {
     const stage = this.store.meta('lost_stage') ?? 0;
     const rows = this.store.registrations();
     const record = this.store.record();
-    if (!record || !rows.some((r) => r.activity_token)) return;
+    const cards = rows.some((r) => r.activity_token);
+    if (!record || (!cards && !this.widgetsWaiting())) return;
     const nowS = Math.floor(now / 1000);
     if (stage < 2 && nowS >= seen + LOST_END_S) {
       this.store.setMeta('lost_stage', 2);
       // A board back later in the same run may start these phones' cards again.
       this.store.allowStartOfCards();
-      await this.deliver('lost contact end', lostContactRequests(rows, record, seen, nowS, true));
+      if (cards) await this.deliver('lost contact end', lostContactRequests(rows, record, seen, nowS, true));
+      if (stage < 1) await this.nudgeWidgets(nowS, false);
     } else if (stage < 1 && nowS >= seen + LOST_UPDATE_S) {
       this.store.setMeta('lost_stage', 1);
-      await this.deliver('lost contact', lostContactRequests(rows, record, seen, nowS, false));
+      if (cards) await this.deliver('lost contact', lostContactRequests(rows, record, seen, nowS, false));
+      await this.nudgeWidgets(nowS, false);
     }
   }
 
@@ -508,8 +587,8 @@ export class BoardRoom extends DurableObject<Env> {
    */
   private async deliver(what: string, sends: Send[], more: Record<string, unknown> = {}): Promise<ApnsOutcome[]> {
     const outcomes = await this.send(sends.map((s) => s.item));
-    // A start or card token refused in one environment is tried once in the other, and remembered
-    // there if it is taken: iOS may hand a development build a production install's Live Activity tokens.
+    // A start, card, widget or control token refused in one environment is tried once in the other, and
+    // remembered there if it is taken: iOS may hand a development build a production install's tokens.
     const refused = sends.flatMap((s, i) => (outcomes[i] === 'gone' && s.kind !== 'device' ? [i] : []));
     const flipped = refused.map((i) => ({ ...sends[i].item, env: sends[i].item.env === 'sandbox' ? ('production' as const) : ('sandbox' as const) }));
     const again = await this.send(flipped);
@@ -517,7 +596,7 @@ export class BoardRoom extends DurableObject<Env> {
       if (again[k] === 'gone') return;
       sends[i] = { ...sends[i], item: flipped[k] };
       outcomes[i] = again[k];
-      if (again[k] === 'sent') this.store.setTokenEnv(sends[i].slot, sends[i].kind as 'start' | 'activity', flipped[k].token, flipped[k].env);
+      if (again[k] === 'sent') this.store.setTokenEnv(sends[i].slot, sends[i].kind as Exclude<TokenKind, 'device'>, flipped[k].token, flipped[k].env);
     });
     sends.forEach((s, i) => {
       const o = outcomes[i] ?? 'failed';
@@ -541,9 +620,9 @@ export class BoardRoom extends DurableObject<Env> {
   }
 
   /**
-   * Sets the alarm to the earliest pending deadline: a sign-in or token timeout; the board's
-   * keepalive; and while no board is signed in, a phone's offline delay, the live cards' lost
-   * contact and forgetting the board. A room with none, that no board ever signed in to, keeps nothing.
+   * Sets the alarm to the earliest pending deadline: a sign-in or token timeout; a held-back widget
+   * push; the board's keepalive; and while no board is signed in, a phone's offline delay, the live
+   * cards' and widgets' lost contact and forgetting the board. A room with none, that no board ever signed in to, keeps nothing.
    */
   private async scheduleAlarm(): Promise<void> {
     let next = Infinity;
@@ -554,12 +633,15 @@ export class BoardRoom extends DurableObject<Env> {
     }
     const board = this.board();
     const seen = this.store.meta('last_seen');
+    const due = this.store.meta('widgets_due');
+    if (due !== null) next = Math.min(next, due * 1000);
     if (board) {
       next = Math.min(next, this.heard(board) + SILENT_MS);
     } else if (seen !== null) {
       next = Math.min(next, seen * 1000 + FORGET_MS, ...this.offlineWaiting().map((r) => offlineDue(r, seen)));
       const stage = this.store.meta('lost_stage') ?? 0;
-      if (stage < 2 && this.store.registrations().some((r) => r.activity_token)) next = Math.min(next, (seen + (stage < 1 ? LOST_UPDATE_S : LOST_END_S)) * 1000);
+      const cards = this.store.registrations().some((r) => r.activity_token);
+      if ((stage < 2 && cards) || (stage < 1 && this.widgetsWaiting())) next = Math.min(next, (seen + (stage < 1 ? LOST_UPDATE_S : LOST_END_S)) * 1000);
     }
     if (next === Infinity) await this.store.wipe();
     else if ((await this.ctx.storage.getAlarm()) !== next) await this.ctx.storage.setAlarm(next);

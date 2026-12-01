@@ -1,6 +1,7 @@
 // The relay's stateless front: checks the path and TLS, counts connects per client address, checks
 // the subprotocol, then hands the WebSocket upgrade to the board's Durable Object (one per board id).
-// A phone's push registration calls (`/v1/app/<id>/push…`, plain HTTP) go to the same object.
+// A phone's push registration calls (`/v1/app/<id>/push…`) and its fetch of the board's last live
+// record (`/v1/app/<id>/live`), plain HTTP, go to the same object.
 
 import { BoardRoom } from './boardRoom';
 import { PushSender } from './push/pushSender';
@@ -62,7 +63,7 @@ export async function handle(request: Request, env: Env): Promise<Response> {
       return new Response('WebSocket only', { status: 426, headers: { Upgrade: 'websocket' } });
     }
     if (!offersSubprotocol(request)) return new Response(`Subprotocol ${SUBPROTOCOL} required`, { status: 400 });
-  } else if (!pushAvailable(env)) {
+  } else if (path.role !== 'live' && !pushAvailable(env)) {
     return new Response('push not available', { status: 501 });
   }
   return env.BOARD.getByName(path.id).fetch(request);

@@ -6,17 +6,22 @@ import { concat } from './bytes';
 
 export const SUBPROTOCOL = 'flamekeeper-relay.v1';
 
-/** A board's socket, a phone's socket, a phone's push registration call, or its "card ended" call. */
-export type Role = 'board' | 'app' | 'push' | 'cardEnd';
+/**
+ * A board's socket, a phone's socket, a phone's push registration call, its "card ended" call, its
+ * widget and control token call, or its fetch of the board's last live record.
+ */
+export type Role = 'board' | 'app' | 'push' | 'cardEnd' | 'widgets' | 'live';
 
-const PATH = /^\/v1\/(board|app)\/([a-z2-7]{26})(\/push(\/activity\/end)?)?$/;
+const PATH = /^\/v1\/(board|app)\/([a-z2-7]{26})(\/push(\/activity\/end|\/widgets)?|\/live)?$/;
 
 /** The role and board id of a relay path, or null. */
 export function parsePath(pathname: string): { role: Role; id: string } | null {
   const m = PATH.exec(pathname);
   if (!m) return null;
   if (!m[3]) return { role: m[1] as Role, id: m[2] };
-  return m[1] === 'app' ? { role: m[4] ? 'cardEnd' : 'push', id: m[2] } : null;
+  if (m[1] !== 'app') return null;
+  const role: Role = m[3] === '/live' ? 'live' : m[4] === '/widgets' ? 'widgets' : m[4] ? 'cardEnd' : 'push';
+  return { role, id: m[2] };
 }
 
 /** The keepalive: a text message the relay answers without waking the board's room. */

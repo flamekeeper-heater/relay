@@ -23,6 +23,9 @@ describe('routing', () => {
       `/v1/app/${ID}/pushx`,
       `/v1/app/${ID}/push/activity`,
       `/v1/app/${ID}/push/activity/end/`,
+      `/v1/board/${ID}/live`,
+      `/v1/app/${ID}/live/`,
+      `/v1/app/${ID}/push/widgets/x`,
     ]) {
       const r = await get(path);
       expect(r.status, path).toBe(404);

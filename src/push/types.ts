@@ -1,7 +1,7 @@
 // What the board's room keeps per phone and what it hands the APNs sender.
 
 export type ApnsEnv = 'sandbox' | 'production';
-export type PushType = 'alert' | 'liveactivity';
+export type PushType = 'alert' | 'liveactivity' | 'widgets' | 'controls';
 
 /** The JSON body of one APNs request. */
 export type ApnsPayload = Record<string, unknown>;
@@ -33,16 +33,24 @@ export type Registration = {
   no_start_run: number | null;
 };
 
-/** Which of a registration's tokens a push goes to. */
-export type TokenKind = 'device' | 'start' | 'activity';
+/** A widget or control push token of a slot (iOS 26), and the APNs environment that takes it. */
+export type WidgetToken = {
+  slot: number;
+  kind: 'widget' | 'control';
+  token: string;
+  env: ApnsEnv;
+};
+
+/** Which of a slot's tokens a push goes to. */
+export type TokenKind = 'device' | 'start' | 'activity' | 'widget' | 'control';
 
 export interface ApnsItem {
   env: ApnsEnv;
   /** The token the push goes to, lowercase hex. */
   token: string;
   pushType: PushType;
-  /** `apns-priority`: 10 at once, 5 when convenient for the phone. */
-  priority: 5 | 10;
+  /** `apns-priority`: 10 at once, 5 when convenient for the phone; none is APNs' default, 10. */
+  priority?: 5 | 10;
   /** `apns-expiration`, UTC seconds. */
   expiration: number;
   /** `apns-collapse-id`: a later push with the same id replaces this one on the phone. */
@@ -58,8 +66,8 @@ export interface ApnsItem {
 export interface Send {
   slot: number;
   kind: TokenKind;
-  /** For the log: `alert`, or the Live Activity event. */
-  event: 'alert' | 'start' | 'update' | 'end';
+  /** For the log: `alert`, the Live Activity event, or `widgets` / `controls`. */
+  event: 'alert' | 'start' | 'update' | 'end' | 'widgets' | 'controls';
   item: ApnsItem;
   after?: 'forgetCard' | 'started';
   run?: number;

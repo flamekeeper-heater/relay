@@ -166,6 +166,22 @@ and, for iOS 18 or later, `input-push-token: 1`. Priority 10 for start, end and 
 else 5. The content state is `{record: <the record, base64>, card: <the card's start, UTC s>,
 relay?: {lostAt} | {renewed: true}}`.
 
+## Widgets
+
+A phone registers its widget and control push tokens (iOS 26) only while its "live card and
+widgets" switch is on: `PUT /v1/app/<id>/push/widgets` with `{env, widgetToken?, controlTokens?: [≤ 4]}`
+(hex as `device`, at least one; it replaces the slot's tokens, kept apart from `/push`), `DELETE` to
+clear them; a roster change drops them. `GET /v1/app/<id>/live` answers such a phone with the board's
+last record, kept until the next LIVE: `{record: base64, event: "start"|"update"|"end", run,
+receivedAt, online, lastSeen}` (UTC seconds; `lastSeen` is the sign-in while online), `Cache-Control:
+no-store`; 204 to a phone without such tokens or before any LIVE, 401 outside the roster. To every
+slot with such tokens, whatever the LIVE's slots, the relay sends `{"aps": {"content-changed": true}}`
+(topic `BUNDLE_ID` + `.push-type.widgets`, no priority, expiring in 900 s, collapse id `<board
+id>-widgets`; `.push-type.controls` at priority 10, expiration 0) on a run's start and end, on an
+important update, at 10 minutes' lost contact and on the board's return after it; never for the
+heartbeat, and at most every 5 minutes but for start and end (one held back goes out at the end of
+the 5 minutes). Dead tokens and the other environment as for start tokens.
+
 ## Test vectors
 
 The firmware and the app test against the same values.
