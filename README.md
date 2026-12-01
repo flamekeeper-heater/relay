@@ -24,8 +24,9 @@ cards (iOS Live Activities) are the exception: the board sends the card's conten
 and the relay sends it to each phone's card, starts a card on phones that want one, renews cards at 8 hours
 and greys them out when it loses the board.
 
-What the relay keeps: per board, the list of phone token hashes, when it was last seen, and the
-phones' push registrations; all of it is deleted after 90 days without the board. Its logs carry
+What the relay keeps: per board, the list of phone token hashes, when it was last seen, the
+phones' push registrations, and the board's last live record, which it gives back to the paired
+phones whose widgets are on; all of it is deleted after 90 days without the board. Its logs carry
 board ids, events and counts, never frames, tokens or client addresses.
 
 [PROTOCOL.md](PROTOCOL.md) has the wire format.

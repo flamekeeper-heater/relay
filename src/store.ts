@@ -1,12 +1,15 @@
-// What a board's room keeps in its SQLite storage: the roster (slot → SHA-256 of that phone's relay
-// token), one push registration per roster slot, a few numbers (when the board was last seen, the
-// live cards' run) and the board's last live record. The tables are made on first use, so a room emptied by `wipe` (a board
-// forgotten, or an id no board ever signed in to) holds nothing until it is used again. (A room
-// stored by a relay from before the first release may also hold its old `push` and `meta` tables:
-// they are not read, and go with the room.)
+// What a board's room keeps in its SQLite storage:
+// - the roster (slot → SHA-256 of that phone's relay token);
+// - one push registration per roster slot, and the slots' widget and control tokens;
+// - a few numbers (when the relay last saw the board, the live cards' run, the widget push rate);
+// - the board's last live record with its event, run and arrival.
+// The store makes the tables on first use. Thus a room that `wipe` emptied (a forgotten board, or
+// an id that no board ever signed in to) holds nothing until its next use. A room from a relay
+// before the first release can also hold `push` and `meta` tables of an earlier layout. The store
+// does not read them, and they go with the room.
 
-import type { RegistrationBody } from './push/registry';
-import type { ApnsEnv, Registration, TokenKind } from './push/types';
+import type { RegistrationBody, WidgetsBody } from './push/registry';
+import type { ApnsEnv, Registration, TokenKind, WidgetToken } from './push/types';
 
 /** The numbers a room keeps, all UTC seconds except `live_run` (the board's run id) and `lost_stage`. */
 export type MetaKey =
@@ -17,11 +20,22 @@ export type MetaKey =
   /** When the last run ended, and until when its final card stays. */
   | 'live_ended'
   | 'live_end_until'
-  /** Lost contact in this absence: 1 the update went out, 2 the cards were ended. */
-  | 'lost_stage';
+  /** Lost contact in this absence: 1 the relay sent the update, 2 the relay ended the cards. */
+  | 'lost_stage'
+  /** When the relay sent the last widget push, and when a held one is due (UTC seconds). */
+  | 'widgets_sent'
+  | 'widgets_due';
+
+/** The board's last LIVE without its record, for `GET /v1/app/<id>/live`. */
+export interface LiveLast {
+  event: 0 | 1 | 2;
+  run: number;
+  /** When the relay got it, UTC seconds. */
+  at: number;
+}
 
 
-const TOKEN_COLUMN: Record<TokenKind, string> = { device: 'device', start: 'start_token', activity: 'activity_token' };
+const TOKEN_COLUMN: Record<'device' | 'start' | 'activity', string> = { device: 'device', start: 'start_token', activity: 'activity_token' };
 
 export class Store {
   private made = false;
@@ -36,6 +50,10 @@ export class Store {
            offline_after INTEGER NOT NULL DEFAULT 0, offline_sent INTEGER NOT NULL DEFAULT 0,
            start_token TEXT, activity_token TEXT, activity_started INTEGER, ios TEXT,
            no_start_run INTEGER, start_env TEXT, activity_env TEXT)`,
+      );
+      this.storage.sql.exec(
+        `CREATE TABLE IF NOT EXISTS widget_token (slot INTEGER NOT NULL, kind TEXT NOT NULL, token TEXT NOT NULL,
+           env TEXT NOT NULL, PRIMARY KEY (slot, kind, token))`,
       );
       // Columns added after the table first went live (2026-11-24); a room made before gets them here.
       for (const column of ['start_env TEXT', 'activity_env TEXT']) {
@@ -87,7 +105,10 @@ export class Store {
     this.storage.transactionSync(() => {
       this.sql.exec(`DELETE FROM roster`);
       for (const [slot, hash] of roster) this.sql.exec(`INSERT INTO roster (slot, hash) VALUES (?, ?)`, slot, hash);
-      for (const slot of changed) this.sql.exec(`DELETE FROM registration WHERE slot = ?`, slot);
+      for (const slot of changed) {
+        this.sql.exec(`DELETE FROM registration WHERE slot = ?`, slot);
+        this.sql.exec(`DELETE FROM widget_token WHERE slot = ?`, slot);
+      }
     });
     return changed;
   }
@@ -133,6 +154,10 @@ export class Store {
 
   /** Forgets one token if it is still the registered one. A registration with no token left is deleted. */
   forgetToken(slot: number, kind: TokenKind, token: string): void {
+    if (kind === 'widget' || kind === 'control') {
+      this.sql.exec(`DELETE FROM widget_token WHERE slot = ? AND kind = ? AND token = ?`, slot, kind, token);
+      return;
+    }
     const column = TOKEN_COLUMN[kind];
     this.sql.exec(`UPDATE registration SET ${column} = NULL WHERE slot = ? AND ${column} = ?`, slot, token);
     this.sql.exec(`UPDATE registration SET activity_started = NULL, activity_env = NULL WHERE slot = ? AND activity_token IS NULL`, slot);
@@ -140,13 +165,39 @@ export class Store {
     this.sql.exec(`DELETE FROM registration WHERE slot = ? AND device IS NULL AND start_token IS NULL AND activity_token IS NULL`, slot);
   }
 
-  /** The environment that took this start or card token, when it is not the registration's. */
-  setTokenEnv(slot: number, kind: 'start' | 'activity', token: string, env: ApnsEnv): void {
+  /** The environment that took this start, card, widget or control token, when it is not the one registered. */
+  setTokenEnv(slot: number, kind: Exclude<TokenKind, 'device'>, token: string, env: ApnsEnv): void {
+    if (kind === 'widget' || kind === 'control') {
+      this.sql.exec(`UPDATE widget_token SET env = ? WHERE slot = ? AND kind = ? AND token = ?`, env, slot, kind, token);
+      return;
+    }
     const [column, envColumn] = kind === 'start' ? ['start_token', 'start_env'] : ['activity_token', 'activity_env'];
     this.sql.exec(`UPDATE registration SET ${envColumn} = ? WHERE slot = ? AND ${column} = ?`, env, slot, token);
   }
 
-  /** No (further) push-to-start for this slot in `run`. */
+  widgetTokens(): WidgetToken[] {
+    return this.sql.exec<WidgetToken>(`SELECT slot, kind, token, env FROM widget_token ORDER BY slot, kind, token`).toArray();
+  }
+
+  /** Replaces the slot's widget and control tokens. A token sent again keeps the environment that accepted it. */
+  putWidgetTokens(slot: number, w: WidgetsBody): void {
+    const want: Array<['widget' | 'control', string]> = [...(w.widgetToken ? [['widget', w.widgetToken] as ['widget', string]] : []), ...w.controlTokens.map((t): ['control', string] => ['control', t])];
+    const keep = new Set(want.map(([kind, token]) => `${kind} ${token}`));
+    this.storage.transactionSync(() => {
+      for (const t of this.widgetTokens()) {
+        if (t.slot === slot && !keep.has(`${t.kind} ${t.token}`)) this.sql.exec(`DELETE FROM widget_token WHERE slot = ? AND kind = ? AND token = ?`, slot, t.kind, t.token);
+      }
+      for (const [kind, token] of want) {
+        this.sql.exec(`INSERT INTO widget_token (slot, kind, token, env) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`, slot, kind, token, w.env);
+      }
+    });
+  }
+
+  deleteWidgetTokens(slot: number): void {
+    this.sql.exec(`DELETE FROM widget_token WHERE slot = ?`, slot);
+  }
+
+  /** No more push-to-start for this slot in `run`. */
   setNoStart(slot: number, run: number): void {
     this.sql.exec(`UPDATE registration SET no_start_run = ? WHERE slot = ?`, run, slot);
   }
@@ -156,13 +207,19 @@ export class Store {
     this.sql.exec(`UPDATE registration SET no_start_run = NULL WHERE activity_token IS NOT NULL`);
   }
 
-  /** The board's last live record, for lost contact and a late end. */
+  /** The board's last live record, for lost contact, a late end and the phones' widgets. */
   record(): Uint8Array | null {
     return this.storage.kv.get<Uint8Array>('live_record') ?? null;
   }
 
-  setRecord(record: Uint8Array): void {
+  /** The rest of the board's last LIVE; null when the room has none. */
+  liveLast(): LiveLast | null {
+    return this.storage.kv.get<LiveLast>('live_last') ?? null;
+  }
+
+  setRecord(record: Uint8Array, last: LiveLast): void {
     this.storage.kv.put('live_record', record);
+    this.storage.kv.put('live_last', last);
   }
 
   setOfflineSent(slots: number[], sent: boolean): void {
