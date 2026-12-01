@@ -1,8 +1,10 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Close, Op } from '../src/wire';
 import type { BoardRoom } from '../src/boardRoom';
-import { attachments, eventually, fakeApp, fakeBoard, meta, newKeys, randomId, room, setClock, storedNothing } from './fakes';
+import { attachments, eventually, fakeApp, fakeBoard, logged, meta, newKeys, randomId, room, setClock, storedNothing } from './fakes';
+
+afterEach(() => vi.restoreAllMocks());
 
 const DAY_MS = 24 * 3600 * 1000;
 
@@ -72,12 +74,19 @@ describe('board sign-in', () => {
     expect((await b.closed).code).toBe(Close.authFailed);
   });
 
-  it('a second board socket replaces the first', async () => {
+  it('a second board socket replaces the first; the log says so, and when the old one ended', async () => {
+    const log = vi.spyOn(console, 'log');
     const first = await fakeBoard();
     await first.signIn();
     const second = await fakeBoard({ keyOf: first.keys });
     await second.signIn();
     expect((await first.closed).code).toBe(Close.replaced);
+    expect(logged(log).filter((l) => l.includes('"board in"'))).toEqual([
+      JSON.stringify({ board: first.id, event: 'board in' }),
+      JSON.stringify({ board: first.id, event: 'board in', replaced: true }),
+    ]);
+    await eventually(() => logged(log).some((l) => l.includes('"replaced board socket ended"') && l.includes(`"code":${Close.replaced}`)));
+    expect(logged(log).some((l) => l.includes('"board gone"'))).toBe(false);
     const left = await attachments(first.id, 'board');
     expect(left.filter((a) => a.authedAt !== null)).toHaveLength(1);
     expect(await second.quiet()).toBe(true);
@@ -94,7 +103,8 @@ describe('board sign-in', () => {
     expect((await attachments(first.id, 'board')).filter((a) => a.authedAt !== null)).toHaveLength(1);
   });
 
-  it('a text message from the board closes it 1003, a 2049-byte message 1009', async () => {
+  it('a text message from the board closes it 1003, a 2049-byte message 1009, a bad ROSTER 1008; each is logged', async () => {
+    const log = vi.spyOn(console, 'log');
     const a = await fakeBoard();
     await a.signIn();
     a.send('hello');
@@ -109,6 +119,19 @@ describe('board sign-in', () => {
     await c.next();
     c.send(new Uint8Array(4609));
     expect((await c.closed).code).toBe(1009);
+
+    const d = await fakeBoard();
+    await d.signIn();
+    d.send(new Uint8Array([0, Op.roster, 9]));
+    expect((await d.closed).code).toBe(Close.policy);
+
+    const closes = logged(log).filter((l) => l.includes('"board closed"'));
+    expect(closes).toEqual([
+      JSON.stringify({ board: a.id, event: 'board closed', code: 1003 }),
+      JSON.stringify({ board: b.id, event: 'board closed', code: 1009 }),
+      JSON.stringify({ board: c.id, event: 'board closed', code: 1009 }),
+      JSON.stringify({ board: d.id, event: 'board closed', code: Close.policy, reason: 'bad roster' }),
+    ]);
   });
 
   it('a room no board signed in to keeps nothing after its sign-in and token deadlines', async () => {
