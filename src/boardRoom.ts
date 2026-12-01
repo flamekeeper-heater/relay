@@ -47,6 +47,8 @@ interface BoardSocket {
   since: number;
   /** When its AUTH verified (ms); null before, and again once the relay lets it go. */
   authedAt: number | null;
+  /** When a newer board socket took over from this one (ms), so its own end is logged. */
+  replacedAt?: number;
 }
 
 interface AppSocket {
@@ -122,8 +124,12 @@ export class BoardRoom extends DurableObject<Env> {
     const tooBig = typeof message !== 'string' && message.byteLength > (a.role === 'app' ? APP_MESSAGE_MAX : MAX_MESSAGE);
     if (typeof message === 'string' || tooBig) {
       const code = tooBig ? Close.tooBig : Close.unsupported;
-      if (a.role === 'app') this.closePhone(ws, a, code);
-      else closeSocket(ws, code);
+      if (a.role === 'app') {
+        this.closePhone(ws, a, code);
+      } else {
+        this.log('board closed', { code });
+        closeSocket(ws, code);
+      }
       return;
     }
     const m = new Uint8Array(message);
@@ -133,13 +139,13 @@ export class BoardRoom extends DurableObject<Env> {
   }
 
   async webSocketClose(ws: WebSocket, code: number): Promise<void> {
-    await this.socketGone(ws);
+    await this.socketGone(ws, code);
     // Answer the peer's close so its side completes.
     closeSocket(ws, code === 1000 || (code >= 3000 && code <= 4999) ? code : 1000);
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
-    await this.socketGone(ws);
+    await this.socketGone(ws, 'error');
   }
 
   async alarm(): Promise<void> {
@@ -184,14 +190,14 @@ export class BoardRoom extends DurableObject<Env> {
     switch (m[1]) {
       case Op.roster: {
         const roster = decodeRoster(m);
-        if (!roster) closeSocket(ws, Close.policy, 'bad roster');
-        else this.setRoster(roster);
+        if (roster) this.setRoster(roster);
+        else this.closeBoard(ws, Close.policy, 'bad roster');
         break;
       }
       case Op.close: {
         const c = decodeClose(m);
         const app = c && this.channels().get(c.channel);
-        if (!c) closeSocket(ws, Close.policy, 'bad close');
+        if (!c) this.closeBoard(ws, Close.policy, 'bad close');
         else if (app) this.closePhone(app, attachment(app) as AppSocket, passOn(c.code), '', false);
         break;
       }
@@ -215,13 +221,13 @@ export class BoardRoom extends DurableObject<Env> {
       return;
     }
     const old = this.board();
+    const now = this.clock();
     if (old) {
       // The new socket knows nothing of the old one's sessions: its phones connect again.
-      attach(old, { ...(attachment(old) as BoardSocket), authedAt: null });
+      attach(old, { ...(attachment(old) as BoardSocket), authedAt: null, replacedAt: now });
       closeSocket(old, Close.replaced, 'replaced');
       this.closePhones(Close.restarted, 'restarted');
     }
-    const now = this.clock();
     attach(ws, { ...a, authedAt: now });
     this.store.setMeta('last_seen', Math.floor(now / 1000));
     // Back after the phones were told of lost contact: their widgets learn it too.
@@ -230,7 +236,7 @@ export class BoardRoom extends DurableObject<Env> {
     this.store.setMeta('lost_stage', null);
     this.store.setOfflineSent(this.store.registrations().map((r) => r.slot), false);
     await this.scheduleAlarm();
-    this.log('board in');
+    this.log('board in', old ? { replaced: true } : {});
     if (wasLost) await this.nudgeWidgets(Math.floor(now / 1000), false);
   }
 
@@ -269,11 +275,14 @@ export class BoardRoom extends DurableObject<Env> {
     this.closePhones(Close.offline, `offline ${seen}`);
   }
 
-  private async socketGone(ws: WebSocket): Promise<void> {
+  /** A socket's close (its peer's code) or error. */
+  private async socketGone(ws: WebSocket, code: number | 'error'): Promise<void> {
     const a = attachment(ws);
     if (a.role === 'board' && a.authedAt !== null) {
       this.boardGone(ws, this.clock());
-      this.log('board gone');
+      this.log('board gone', { code });
+    } else if (a.role === 'board' && a.replacedAt !== undefined) {
+      this.log('replaced board socket ended', { code, afterS: Math.round((this.clock() - a.replacedAt) / 1000) });
     } else if (a.role === 'app' && a.channel !== null) {
       this.closePhone(ws, a, 1000);
     }
@@ -342,6 +351,12 @@ export class BoardRoom extends DurableObject<Env> {
       if (tellBoard && board) send(board, encodeClose(a.channel, code));
       attach(ws, { ...a, channel: null });
     }
+    closeSocket(ws, code, reason);
+  }
+
+  /** Closes the board's socket for a bad message, and says so in the log. */
+  private closeBoard(ws: WebSocket, code: number, reason: string): void {
+    this.log('board closed', { code, reason });
     closeSocket(ws, code, reason);
   }
 
