@@ -43,7 +43,7 @@ describe('registration parsing', () => {
       activityStartedAt: null,
       iosVersion: null,
     });
-    const full = { env: 'production', device: 'f'.repeat(200), offlineAfter: 1440, startToken: START, activityToken: CARD, activityStartedAt: 1_900_000_000, iosVersion: '18.1' };
+    const full = { env: 'production', device: 'f'.repeat(200), offlineAfter: 1440, startToken: '51'.repeat(128), activityToken: CARD, activityStartedAt: 1_900_000_000, iosVersion: '18.1' };
     expect(parseRegistration(JSON.stringify(full))).toEqual(full);
     // A card's start goes with its token.
     expect(parseRegistration(JSON.stringify({ env: 'sandbox', startToken: START, activityStartedAt: 5 }))!.activityStartedAt).toBeNull();
@@ -61,7 +61,7 @@ describe('registration parsing', () => {
       { ...FIRST, device: 'A'.repeat(64) },
       { ...FIRST, device: 'a'.repeat(62) },
       { ...FIRST, device: 'a'.repeat(65) }, // whole bytes only
-      { ...FIRST, device: 'a'.repeat(202) },
+      { ...FIRST, device: 'a'.repeat(514) },
       { ...FIRST, device: 5 },
       { ...FIRST, offlineAfter: 45 },
       { ...FIRST, offlineAfter: '30' },
@@ -118,11 +118,11 @@ describe('push registrations', () => {
     expect(await rows(b.id, 'registration')).toMatchObject([{ env: 'production', device: 'bb'.repeat(32), start_token: null, offline_after: 0 }]);
   });
 
-  it('a bad body is 400, one over 1024 bytes 413, another method 405; nothing is stored', async () => {
+  it('a bad body is 400, one over 4096 bytes 413, another method 405; nothing is stored', async () => {
     const b = await boardWith([[2, H]]);
     expect((await register(b.id, T, { env: 'sandbox' })).status).toBe(400);
-    const big = { env: 'sandbox', device: 'a'.repeat(996) };
-    expect(JSON.stringify(big).length).toBe(1025);
+    const big = { env: 'sandbox', device: 'a'.repeat(4068) };
+    expect(JSON.stringify(big).length).toBe(4097);
     expect((await register(b.id, T, big)).status).toBe(413);
     for (const method of ['POST', 'PATCH']) expect((await register(b.id, T, FIRST, method)).status, method).toBe(405);
     expect((await register(b.id, T, null, 'DELETE', '/activity/end')).status).toBe(405);
