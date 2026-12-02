@@ -420,6 +420,35 @@ describe('lost contact', () => {
     expect(await sender.items()).toHaveLength(3);
   });
 
+  it('a board socket that dies without a close is gone at its last keepalive: no false lost contact at the next sign-in', async () => {
+    const b = await fakeBoard();
+    await setClock(b.id, NOW);
+    await b.signIn();
+    await b.roster([
+      [1, await sha256(T1)],
+      [2, H],
+    ]);
+    await registered(b, { startToken: START_1, activityToken: CARD_1, activityStartedAt: NOW_S - 100, device: 'bb'.repeat(32), offlineAfter: 30 });
+    const sender = await fakeSender(b.id);
+    b.send(live(1, [1], blob(9)));
+    await eventually(async () => (await sender.items()).length === 1);
+    // Still connected at 30 minutes: last seen moves with the keepalive.
+    await alarmAt(b.id, NOW + 30 * MIN);
+    expect(await meta(b.id, 'last_seen')).toBe(NOW_S + 30 * 60);
+    // At 70 minutes the socket is no longer open, and the room runs before its close reaches it.
+    const heard = NOW + 69 * MIN;
+    await runInDurableObject(room(b.id), async (o: BoardRoom, state) => {
+      o.clock = () => NOW + 70 * MIN;
+      o.pingAt = () => heard;
+      state.getWebSockets('board')[0].close(1000);
+      await o.alarm();
+    });
+    // No lost-contact end, no offline push: the board was seen a minute ago, not at its sign-in.
+    expect((await sender.items()).map((i) => i.pushType)).toEqual(['liveactivity']);
+    expect(await meta(b.id, 'last_seen')).toBe(heard / 1000);
+    expect(await alarmTime(b.id)).toBe(heard + 10 * MIN);
+  });
+
   it('a board back within 10 minutes sends nothing', async () => {
     const { b, sender } = await awayWithCard();
     await at(b, NOW + 5 * MIN);

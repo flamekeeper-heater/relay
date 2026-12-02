@@ -101,6 +101,7 @@ export class BoardRoom extends DurableObject<Env> {
     const url = new URL(request.url);
     const path = parsePath(url.pathname);
     if (!path) return new Response('Not found', { status: 404 });
+    this.sweepDeadBoard();
     if (path.role === 'live') return this.liveCall(request);
     if (path.role === 'push' || path.role === 'cardEnd' || path.role === 'widgets') return this.registrationCall(request, path.role);
     const pair = new WebSocketPair();
@@ -120,6 +121,7 @@ export class BoardRoom extends DurableObject<Env> {
 
   async webSocketMessage(ws: WebSocket, message: ArrayBuffer | string): Promise<void> {
     if (ws.readyState !== WebSocket.OPEN) return; // the relay is already closing it
+    this.sweepDeadBoard();
     const a = attachment(ws);
     const tooBig = typeof message !== 'string' && message.byteLength > (a.role === 'app' ? APP_MESSAGE_MAX : MAX_MESSAGE);
     if (typeof message === 'string' || tooBig) {
@@ -149,6 +151,7 @@ export class BoardRoom extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    this.sweepDeadBoard();
     const now = this.clock();
     for (const ws of this.ctx.getWebSockets()) {
       const a = attachment(ws);
@@ -158,6 +161,8 @@ export class BoardRoom extends DurableObject<Env> {
     }
     const board = this.board();
     if (board && now >= this.heard(board) + SILENT_MS) this.boardSilent(board);
+    // While it is in, last seen follows its keepalive: a socket that vanishes unseen leaves it minutes old at most.
+    else if (board) this.store.setMeta('last_seen', Math.floor(this.heard(board) / 1000));
     const due = this.store.meta('widgets_due');
     if (due !== null && now >= due * 1000) await this.sendWidgets(Math.floor(now / 1000));
     const seen = this.store.meta('last_seen');
@@ -264,6 +269,18 @@ export class BoardRoom extends DurableObject<Env> {
     this.boardGone(board, this.heard(board));
     this.log('board silent');
     closeSocket(board, Close.silent, 'silent');
+  }
+
+  /**
+   * A signed-in board socket that is no longer open, whose close never reached the room (the link
+   * died under it): gone at its last keepalive, before any deadline or sign-in counts on it.
+   */
+  private sweepDeadBoard(): void {
+    for (const ws of this.ctx.getWebSockets('board')) {
+      if (ws.readyState === WebSocket.OPEN || (attachment(ws) as BoardSocket).authedAt === null) continue;
+      this.boardGone(ws, this.heard(ws));
+      this.log('board gone', { code: 'unseen' });
+    }
   }
 
   /** The board left: it was last seen at `seenMs`, and its phones learn that. */
