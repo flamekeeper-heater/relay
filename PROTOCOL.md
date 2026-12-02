@@ -173,7 +173,7 @@ widgets" switch is on: `PUT /v1/app/<id>/push/widgets` with `{env, widgetToken?,
 (hex as `device`, at least one; it replaces the slot's tokens, kept apart from `/push`), `DELETE` to
 clear them; a roster change drops them. `GET /v1/app/<id>/live` answers such a phone with the board's
 last record, kept until the next LIVE: `{record: base64, event: "start"|"update"|"end", run,
-receivedAt, online, lastSeen}` (UTC seconds; `lastSeen` is the sign-in while online), `Cache-Control:
+receivedAt, online, lastSeen}` (UTC seconds; while online, `lastSeen` is within about two minutes), `Cache-Control:
 no-store`; 204 to a phone without such tokens or before any LIVE, 401 outside the roster. To every
 slot with such tokens, whatever the LIVE's slots, the relay sends `{"aps": {"content-changed": true}}`
 (topic `BUNDLE_ID` + `.push-type.widgets`, no priority, expiring in 900 s, collapse id `<board

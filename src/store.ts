@@ -13,7 +13,7 @@ import type { ApnsEnv, Registration, TokenKind, WidgetToken } from './push/types
 
 /** The numbers a room keeps, all UTC seconds except `live_run` (the board's run id) and `lost_stage`. */
 export type MetaKey =
-  /** When the board was last connected; unset until a board first signs in. */
+  /** When the relay last heard the board (correct to about two minutes while it is in); unset until a board first signs in. */
   | 'last_seen'
   /** The run of the board's last LIVE; unset between runs. */
   | 'live_run'
