@@ -140,7 +140,7 @@ describe('widget and control pushes', () => {
       ],
       'board',
       NOW_S,
-    ).map((s) => s.item);
+    ).map((s) => s.item as ApnsItem);
     const changed = { aps: { 'content-changed': true } };
     expect(w).toEqual({ env: 'sandbox', token: WIDGET, pushType: 'widgets', expiration: NOW_S + 900, collapseId: 'board-widgets', payload: changed });
     expect(c).toEqual({ env: 'production', token: CONTROL_1, pushType: 'controls', priority: 10, expiration: 0, payload: changed });

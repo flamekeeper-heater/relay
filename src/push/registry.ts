@@ -25,9 +25,14 @@ export interface RegistrationBody {
   /** When the card behind `activityToken` started, UTC seconds; null without that token. */
   activityStartedAt: number | null;
   iosVersion: string | null;
+  /** An Android phone's FCM registration token. With it, the APNs keys are all null and `env` is unused. */
+  fcm: string | null;
 }
 
-/** An APNs token: 32 to 256 whole bytes, as lowercase hex (Apple fixes no length; a simulator's push-to-start token is 128). */
+/** An FCM registration token from Firebase: opaque, 32 to 1024 of these characters. */
+const FCM_TOKEN = /^[A-Za-z0-9_:.-]{32,1024}$/;
+
+/** An APNs token: 32 to 256 whole bytes, as lowercase hex. Apple sets no length; a simulator's push-to-start token is 128. */
 const TOKEN = /^(?:[0-9a-f]{2}){32,256}$/;
 const IOS_VERSION = /^\d{1,3}(?:\.\d{1,3}){1,2}$/;
 const UTC_MAX = 0xffffffff;
@@ -54,6 +59,7 @@ function onlyKeys(o: Record<string, unknown>, keys: string[]): boolean {
  */
 export function parseRegistration(body: string): RegistrationBody | null {
   const o = jsonObject(body);
+  if (o && 'fcm' in o) return parseFcmRegistration(o);
   if (!o || !onlyKeys(o, ['env', 'device', 'offlineAfter', 'startToken', 'activityToken', 'activityStartedAt', 'iosVersion'])) return null;
   const device = orNull(o.device, isToken);
   const startToken = orNull(o.startToken, isToken);
@@ -73,6 +79,23 @@ export function parseRegistration(body: string): RegistrationBody | null {
     activityToken,
     activityStartedAt: activityToken === null ? null : startedAt,
     iosVersion,
+    fcm: null,
+  };
+}
+
+/** An Android phone's registration: its FCM token and its offline delay, nothing else. */
+function parseFcmRegistration(o: Record<string, unknown>): RegistrationBody | null {
+  const offlineAfter = o.offlineAfter ?? 0;
+  if (!onlyKeys(o, ['fcm', 'offlineAfter']) || typeof o.fcm !== 'string' || !FCM_TOKEN.test(o.fcm) || !OFFLINE_CHOICES.includes(offlineAfter)) return null;
+  return {
+    env: 'production',
+    device: null,
+    offlineAfter: offlineAfter as number,
+    startToken: null,
+    activityToken: null,
+    activityStartedAt: null,
+    iosVersion: null,
+    fcm: o.fcm,
   };
 }
 

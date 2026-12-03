@@ -7,11 +7,12 @@
 import { DurableObject } from 'cloudflare:workers';
 import { verifyBoardAuth } from './auth';
 import { base64, fromHex, sha256, toHex } from './bytes';
-import { type Env, pushAvailable } from './index';
+import { type Env, apnsAvailable, fcmAvailable, pushAvailable } from './index';
 import { type AlertMessage, apnsForBlob, apnsForOffline } from './push/apnsMessage';
+import { type FcmMessage, fcmForBlob, fcmForOffline } from './push/fcm';
 import { LOST_END_S, LOST_UPDATE_S, endDismissalS, lateEndRequest, liveRequests, lostContactRequests } from './push/live';
 import { REGISTRATION_MAX, parseBearer, parseCardEnd, parseRegistration, parseWidgets } from './push/registry';
-import type { ApnsItem, ApnsOutcome, PushSend, Registration, Send, TokenKind } from './push/types';
+import { type ApnsOutcome, type PushItem, type PushSend, type Registration, type Send, type TokenKind, isFcm } from './push/types';
 import { WIDGETS_GAP_S, widgetRequests } from './push/widgets';
 import { Store } from './store';
 import {
@@ -430,6 +431,7 @@ export class BoardRoom extends DurableObject<Env> {
     } else if (role === 'widgets') {
       const w = parseWidgets(body);
       if (!w) return reply(400, 'Bad registration');
+      if (!apnsAvailable(this.env)) return reply(501, 'push not available');
       this.store.putWidgetTokens(slot, w);
       this.log('widget tokens set', { slot, widget: w.widgetToken !== null, controls: w.controlTokens.length });
     } else if (request.method === 'DELETE') {
@@ -438,6 +440,7 @@ export class BoardRoom extends DurableObject<Env> {
     } else {
       const r = parseRegistration(body);
       if (!r) return reply(400, 'Bad registration');
+      if (!(r.fcm ? fcmAvailable(this.env) : apnsAvailable(this.env))) return reply(501, 'push not available');
       this.store.putRegistration(slot, r);
       this.log('registration set', { slot });
       if (r.activityToken && r.activityToken !== old?.activity_token) late = this.lateEnd(slot);
@@ -498,8 +501,11 @@ export class BoardRoom extends DurableObject<Env> {
     const critical = this.env.CRITICAL_ALERTS === '1';
     const sends = this.store
       .registrations()
-      .filter((r) => r.device && p.blobs.has(r.slot))
-      .map((r) => this.alert(r, apnsForBlob(p.cls, this.id, p.blobs.get(r.slot)!, critical)));
+      .filter((r) => (r.device || r.fcm) && p.blobs.has(r.slot))
+      .map((r) => {
+        const blob = p.blobs.get(r.slot)!;
+        return r.fcm ? this.fcmAlert(r, fcmForBlob(p.cls, this.id, blob)) : this.alert(r, apnsForBlob(p.cls, this.id, blob, critical));
+      });
     await this.deliver('push', sends);
   }
 
@@ -508,6 +514,12 @@ export class BoardRoom extends DurableObject<Env> {
     const expiration = Math.floor(this.clock() / 1000) + PUSH_EXPIRY_S;
     const item = { env: r.env, token: r.device!, pushType: 'alert' as const, expiration, collapseId, ...message };
     return { slot: r.slot, kind: 'device', event: 'alert', item };
+  }
+
+  /** The same for an Android phone's FCM token. */
+  private fcmAlert(r: Registration, message: FcmMessage, collapseKey?: string): Send {
+    const item = { service: 'fcm' as const, token: r.fcm!, ttlS: PUSH_EXPIRY_S, collapseKey, ...message };
+    return { slot: r.slot, kind: 'fcm', event: 'alert', item };
   }
 
   /**
@@ -610,12 +622,14 @@ export class BoardRoom extends DurableObject<Env> {
     if (due.length === 0) return;
     // The mark comes before the send, so the alarm does not come back for them in this absence.
     this.store.setOfflineSent(due.map((r) => r.slot), true);
-    await this.deliver('offline push', due.map((r) => this.alert(r, apnsForOffline(this.id, seen), `${this.id}-offline`)));
+    const collapse = `${this.id}-offline`;
+    const sends = due.map((r) => (r.fcm ? this.fcmAlert(r, fcmForOffline(this.id, seen), collapse) : this.alert(r, apnsForOffline(this.id, seen), collapse)));
+    await this.deliver('offline push', sends);
   }
 
   /** The registrations still waiting for an offline push in this absence. */
   private offlineWaiting(): Registration[] {
-    return this.store.registrations().filter((r) => r.device && r.offline_after > 0 && !r.offline_sent);
+    return this.store.registrations().filter((r) => (r.device || r.fcm) && r.offline_after > 0 && !r.offline_sent);
   }
 
   /**
@@ -625,16 +639,20 @@ export class BoardRoom extends DurableObject<Env> {
    */
   private async deliver(what: string, sends: Send[], more: Record<string, unknown> = {}): Promise<ApnsOutcome[]> {
     const outcomes = await this.send(sends.map((s) => s.item));
-    // A start, card, widget or control token refused in one environment is tried once in the other, and
-    // remembered there if it is taken: iOS may hand a development build a production install's tokens.
-    const refused = sends.flatMap((s, i) => (outcomes[i] === 'gone' && s.kind !== 'device' ? [i] : []));
-    const flipped = refused.map((i) => ({ ...sends[i].item, env: sends[i].item.env === 'sandbox' ? ('production' as const) : ('sandbox' as const) }));
+    // When one environment refuses a start, card, widget or control token, the relay tries the other
+    // once. If the other accepts it, the relay records that environment. iOS can give a development
+    // build the tokens of a production install.
+    const refused = sends.flatMap((s, i) => {
+      const item = s.item;
+      return outcomes[i] === 'gone' && s.kind !== 'device' && !isFcm(item) ? [{ i, item }] : [];
+    });
+    const flipped = refused.map(({ item }) => ({ ...item, env: item.env === 'sandbox' ? ('production' as const) : ('sandbox' as const) }));
     const again = await this.send(flipped);
-    refused.forEach((i, k) => {
+    refused.forEach(({ i }, k) => {
       if (again[k] === 'gone') return;
       sends[i] = { ...sends[i], item: flipped[k] };
       outcomes[i] = again[k];
-      if (again[k] === 'sent') this.store.setTokenEnv(sends[i].slot, sends[i].kind as Exclude<TokenKind, 'device'>, flipped[k].token, flipped[k].env);
+      if (again[k] === 'sent') this.store.setTokenEnv(sends[i].slot, sends[i].kind as Exclude<TokenKind, 'device' | 'fcm'>, flipped[k].token, flipped[k].env);
     });
     sends.forEach((s, i) => {
       const o = outcomes[i] ?? 'failed';
@@ -642,12 +660,12 @@ export class BoardRoom extends DurableObject<Env> {
       if (o === 'gone' || (o === 'sent' && s.after === 'forgetCard')) this.store.forgetToken(s.slot, s.kind, s.item.token);
       if (o === 'sent' && s.after === 'started' && s.run !== undefined) this.store.setNoStart(s.slot, s.run);
     });
-    this.log(what, { ...more, sends: sends.map((s, i) => ({ push: s.event, to: s.kind, env: s.item.env, outcome: outcomes[i] ?? 'failed' })) });
+    this.log(what, { ...more, sends: sends.map((s, i) => ({ push: s.event, to: s.kind, env: isFcm(s.item) ? 'fcm' : s.item.env, outcome: outcomes[i] ?? 'failed' })) });
     return outcomes;
   }
 
-  /** Hands the items to the APNs sender; all failed if it cannot be reached. */
-  private async send(items: ApnsItem[]): Promise<ApnsOutcome[]> {
+  /** Gives the items to the APNs sender. Each outcome is 'failed' if the relay cannot reach the sender. */
+  private async send(items: PushItem[]): Promise<ApnsOutcome[]> {
     if (items.length === 0) return [];
     try {
       return await this.pushSender(items);

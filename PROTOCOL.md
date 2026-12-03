@@ -105,13 +105,19 @@ tokens are required; to remove everything, DELETE.
 | `activityStartedAt` | when that card started, UTC seconds; ignored without `activityToken` |
 | `iosVersion` | `major.minor[.patch]` |
 
+An Android phone registers its Firebase Cloud Messaging token instead: `{"fcm": <token>,
+"offlineAfter": <minutes>}`, `fcm` the registration token as Firebase gives it (32-1024 of
+`A-Z a-z 0-9 _ - : .`), `offlineAfter` as above and optional. With `fcm` no other key is allowed;
+it also replaces the slot's whole registration.
+
 The POST says the phone's card ended. Its body is empty (the current card ended) or
 `{"activityToken": <the card's update token>, "dismissed": <true when the user swiped it away>}`,
 both optional. The card's token is dropped if it is still the registered one; `dismissed` also
 stops push-to-start to that phone for the rest of the run.
 
 Answers: 204 stored or deleted; 400 bad body; 401 token not in the roster; 405 other method; 413
-body too large; 501 `push not available` (a relay without APNs secrets).
+body too large; 501 `push not available` (a relay without APNs secrets, or without the FCM secret
+for an `fcm` registration).
 
 ## Push notifications
 
@@ -133,6 +139,22 @@ The relay sends the last one itself, once per absence, when a registration's `of
 passed since the board was last seen. Its `fk` is `{b, k: "offline", t: <UTC seconds last
 seen>}`, not encrypted, and it carries `apns-collapse-id: <board id>-offline`. APNs tokens reported
 dead (410, `BadDeviceToken`, `DeviceTokenNotForTopic`) are deleted.
+
+### Android (FCM)
+
+To an `fcm` registration the relay sends the same pushes through FCM's HTTP v1 API as a data-only
+message (no `notification` block: the app shows it), `android.ttl` 86400 s. All data values are
+strings.
+
+| Push | `android.priority` | Data |
+|---|---|---|
+| PUSH, class 1-3 | `high` | `{b: <board id>, c: "<class>", d: <the phone's blob, base64>}` |
+| PUSH, class 0 | `normal` | the same |
+| offline | `high` | `{b: <board id>, k: "offline", t: "<UTC seconds last seen>"}`, `android.collapse_key` `<board id>-offline` |
+
+The app decrypts `d` as the iOS extension does, and shows the class's fixed text when it cannot.
+Tokens FCM reports dead (`UNREGISTERED`, `SENDER_ID_MISMATCH`, 404) are deleted. Android phones get no
+live cards and no widget pushes.
 
 ## Live cards
 

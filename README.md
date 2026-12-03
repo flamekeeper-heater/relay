@@ -19,7 +19,7 @@ Wi-Fi key, so nothing new is exchanged when pairing.
 
 For push notifications the board decides what to send, filters it per phone and encrypts one blob
 per phone. The relay adds the phone's device token and hands the request to Apple's push service
-(APNs). It also tells phones, if they asked, when their heater has been offline for a while. Live
+(APNs), or for an Android phone to Firebase Cloud Messaging (FCM). It also tells phones, if they asked, when their heater has been offline for a while. Live
 cards (iOS Live Activities) are the exception: the board sends the card's content once, not sealed,
 and the relay sends it to each phone's card, starts a card on phones that want one, renews cards at 8 hours
 and greys them out when it loses the board.
@@ -61,16 +61,18 @@ You need a Cloudflare account with a domain on it.
    The first deploy creates the custom domain's DNS record.
 3. In the app, set Settings, "Relay server" to your host.
 
-That gives remote control. **Push notifications are optional:** they need an Apple developer
-account and the app's bundle id (`BUNDLE_ID` in `wrangler.jsonc`), so the official app's
-notifications only work through the official relay. Without the three APNs secrets the relay
-answers push registrations with 501 `push not available`, and the app shows that notifications
-need the official relay. To set them:
+That gives remote control. **Push notifications are optional:** on iPhone they need an Apple
+developer account and the app's bundle id (`BUNDLE_ID` in `wrangler.jsonc`), on Android the app's
+Firebase project, so the official app's notifications only work through the official relay. Without
+the three APNs secrets the relay answers an iPhone's push registration with 501 `push not
+available`, and without the FCM secret an Android phone's; the app shows that notifications need
+the official relay. To set them:
 
 ```bash
 npx wrangler secret put APNS_KEY_P8     # the .p8 key file's contents
 npx wrangler secret put APNS_KEY_ID     # its 10-character key id
 npx wrangler secret put APNS_TEAM_ID    # your team id
+npx wrangler secret put FCM_SERVICE_ACCOUNT < service-account.json   # the Firebase service account's key file
 ```
 
 **Trying a board against a local relay:** a board connects only over TLS, so expose

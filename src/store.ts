@@ -35,7 +35,7 @@ export interface LiveLast {
 }
 
 
-const TOKEN_COLUMN: Record<'device' | 'start' | 'activity', string> = { device: 'device', start: 'start_token', activity: 'activity_token' };
+const TOKEN_COLUMN: Record<'device' | 'start' | 'activity' | 'fcm', string> = { device: 'device', start: 'start_token', activity: 'activity_token', fcm: 'fcm' };
 
 export class Store {
   private made = false;
@@ -55,8 +55,8 @@ export class Store {
         `CREATE TABLE IF NOT EXISTS widget_token (slot INTEGER NOT NULL, kind TEXT NOT NULL, token TEXT NOT NULL,
            env TEXT NOT NULL, PRIMARY KEY (slot, kind, token))`,
       );
-      // Columns added after the table first went live (2026-11-24); a room made before gets them here.
-      for (const column of ['start_env TEXT', 'activity_env TEXT']) {
+      // A room made with an earlier table layout does not have these columns; this adds them.
+      for (const column of ['start_env TEXT', 'activity_env TEXT', 'fcm TEXT']) {
         try {
           this.storage.sql.exec(`ALTER TABLE registration ADD COLUMN ${column}`);
         } catch {
@@ -128,9 +128,10 @@ export class Store {
    */
   putRegistration(slot: number, r: RegistrationBody): void {
     this.sql.exec(
-      `INSERT INTO registration (slot, env, device, offline_after, start_token, activity_token, activity_started, ios)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO registration (slot, env, device, offline_after, start_token, activity_token, activity_started, ios, fcm)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (slot) DO UPDATE SET env = excluded.env, device = excluded.device, offline_after = excluded.offline_after,
+         fcm = excluded.fcm,
          start_token = excluded.start_token, activity_token = excluded.activity_token,
          activity_started = excluded.activity_started, ios = excluded.ios,
          start_env = CASE WHEN registration.start_token IS excluded.start_token THEN registration.start_env END,
@@ -145,6 +146,7 @@ export class Store {
       r.activityToken,
       r.activityStartedAt,
       r.iosVersion,
+      r.fcm,
     );
   }
 
@@ -162,11 +164,11 @@ export class Store {
     this.sql.exec(`UPDATE registration SET ${column} = NULL WHERE slot = ? AND ${column} = ?`, slot, token);
     this.sql.exec(`UPDATE registration SET activity_started = NULL, activity_env = NULL WHERE slot = ? AND activity_token IS NULL`, slot);
     this.sql.exec(`UPDATE registration SET start_env = NULL WHERE slot = ? AND start_token IS NULL`, slot);
-    this.sql.exec(`DELETE FROM registration WHERE slot = ? AND device IS NULL AND start_token IS NULL AND activity_token IS NULL`, slot);
+    this.sql.exec(`DELETE FROM registration WHERE slot = ? AND device IS NULL AND start_token IS NULL AND activity_token IS NULL AND fcm IS NULL`, slot);
   }
 
-  /** The environment that took this start, card, widget or control token, when it is not the one registered. */
-  setTokenEnv(slot: number, kind: Exclude<TokenKind, 'device'>, token: string, env: ApnsEnv): void {
+  /** The environment that accepted this start, card, widget or control token, when it is not the registered one. */
+  setTokenEnv(slot: number, kind: Exclude<TokenKind, 'device' | 'fcm'>, token: string, env: ApnsEnv): void {
     if (kind === 'widget' || kind === 'control') {
       this.sql.exec(`UPDATE widget_token SET env = ? WHERE slot = ? AND kind = ? AND token = ?`, env, slot, kind, token);
       return;

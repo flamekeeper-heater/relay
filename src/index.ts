@@ -23,11 +23,23 @@ export interface Env {
   APNS_KEY_P8?: string;
   APNS_KEY_ID?: string;
   APNS_TEAM_ID?: string;
+  /** The Firebase service account's JSON key file, for FCM (Android). A secret, set only on the official relay. */
+  FCM_SERVICE_ACCOUNT?: string;
 }
 
-/** Whether this relay can send pushes: only with all three APNs secrets (a self-hosted relay has none). */
-export function pushAvailable(env: Env): boolean {
+/** Whether this relay can send to iPhones: only with all three APNs secrets (a self-hosted relay has none). */
+export function apnsAvailable(env: Env): boolean {
   return !!(env.APNS_KEY_P8 && env.APNS_KEY_ID && env.APNS_TEAM_ID);
+}
+
+/** Whether this relay can send to Android phones: only with the FCM secret. */
+export function fcmAvailable(env: Env): boolean {
+  return !!env.FCM_SERVICE_ACCOUNT;
+}
+
+/** Whether this relay can send pushes at all. */
+export function pushAvailable(env: Env): boolean {
+  return apnsAvailable(env) || fcmAvailable(env);
 }
 
 function offersSubprotocol(request: Request): boolean {

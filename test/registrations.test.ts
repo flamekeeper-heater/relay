@@ -42,9 +42,10 @@ describe('registration parsing', () => {
       activityToken: null,
       activityStartedAt: null,
       iosVersion: null,
+      fcm: null,
     });
     const full = { env: 'production', device: 'f'.repeat(200), offlineAfter: 1440, startToken: '51'.repeat(128), activityToken: CARD, activityStartedAt: 1_900_000_000, iosVersion: '18.1' };
-    expect(parseRegistration(JSON.stringify(full))).toEqual(full);
+    expect(parseRegistration(JSON.stringify(full))).toEqual({ ...full, fcm: null });
     // A card's start goes with its token.
     expect(parseRegistration(JSON.stringify({ env: 'sandbox', startToken: START, activityStartedAt: 5 }))!.activityStartedAt).toBeNull();
     for (const bad of [
@@ -107,6 +108,7 @@ describe('push registrations', () => {
         no_start_run: null,
         start_env: null,
         activity_env: null,
+        fcm: null,
       },
     ]);
   });
@@ -177,9 +179,9 @@ describe('push registrations', () => {
     expect((await register(b.id, T, FIRST)).status).toBe(401); // the old phone is out
   });
 
-  it('answers 501 push not available when the APNs secrets are missing', async () => {
+  it('answers 501 push not available when the APNs and FCM secrets are missing', async () => {
     const b = await boardWith([[2, H]]);
-    const without = { ...(env as unknown as Env), APNS_KEY_P8: undefined };
+    const without = { ...(env as unknown as Env), APNS_KEY_P8: undefined, FCM_SERVICE_ACCOUNT: undefined };
     const r = await handle(
       new Request(`https://${HOST}/v1/app/${b.id}/push`, {
         method: 'PUT',

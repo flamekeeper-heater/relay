@@ -202,9 +202,10 @@ export async function fakeSender(
 ): Promise<{ items(): Promise<ApnsItem[]> }> {
   const sent: ApnsItem[] = [];
   await runInDurableObject(room(id), (o: BoardRoom) => {
+    // Tests of iPhones read APNs items. An FCM item also comes out as an APNs item; a test casts it back.
     o.pushSender = async (items) => {
-      sent.push(...items);
-      return items.map(answer);
+      sent.push(...(items as ApnsItem[]));
+      return (items as ApnsItem[]).map(answer);
     };
   });
   return { items: async () => [...sent] };

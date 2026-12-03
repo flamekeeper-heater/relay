@@ -13,13 +13,14 @@
   // run your own relay, put your host here (README.md, "Run your own").
   "routes": [{ "pattern": "relay.flamekeeper.app", "custom_domain": true }],
 
-  // The APNs topic, and "1" once Apple grants the Critical Alerts entitlement (class 3 then goes
-  // out critical, else time-sensitive). The APNs key is three secrets (README.md); without
-  // them the relay answers registrations "push not available".
+  // The APNs topic, and "1" when Apple grants the Critical Alerts entitlement (then the relay
+  // sends class 3 as critical, otherwise as time-sensitive). The APNs key uses three secrets, and
+  // the FCM service account uses one (README.md). Without them, the relay answers registrations
+  // "push not available".
   "vars": { "BUNDLE_ID": "app.flamekeeper.Flamekeeper", "CRITICAL_ALERTS": "0" },
 
   // One Durable Object per board id: the board's socket, its phones' sockets, the roster and the
-  // push registrations (SQLite). One more, named "apns", sends every push to Apple.
+  // push registrations (SQLite). One more, named "apns", sends every push to Apple and to FCM.
   "durable_objects": {
     "bindings": [
       { "name": "BOARD", "class_name": "BoardRoom" },
