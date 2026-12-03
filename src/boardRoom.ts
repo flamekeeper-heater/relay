@@ -166,6 +166,8 @@ export class BoardRoom extends DurableObject<Env> {
     const due = this.store.meta('widgets_due');
     if (due !== null && now >= due * 1000) await this.sendWidgets(Math.floor(now / 1000));
     const seen = this.store.meta('last_seen');
+    // A phone can hold a channel with no board in. Then the board left and its close did not reach the room.
+    if (!this.board()) this.closePhones(Close.offline, `offline ${seen ?? Math.floor(now / 1000)}`);
     if (seen !== null && !this.board()) {
       if (now >= seen * 1000 + FORGET_MS) {
         await this.store.wipe();
@@ -228,11 +230,12 @@ export class BoardRoom extends DurableObject<Env> {
     const old = this.board();
     const now = this.clock();
     if (old) {
-      // The new socket knows nothing of the old one's sessions: its phones connect again.
       attach(old, { ...(attachment(old) as BoardSocket), authedAt: null, replacedAt: now });
       closeSocket(old, Close.replaced, 'replaced');
-      this.closePhones(Close.restarted, 'restarted');
     }
+    // The new socket knows nothing of earlier sessions, so their phones must connect again. This also
+    // applies with no old socket, when the old one left the room and its close did not reach it.
+    this.closePhones(Close.restarted, 'restarted');
     attach(ws, { ...a, authedAt: now });
     this.store.setMeta('last_seen', Math.floor(now / 1000));
     // The board is back after the relay told the phones of lost contact: their widgets learn this too.

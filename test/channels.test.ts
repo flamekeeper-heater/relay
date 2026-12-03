@@ -1,8 +1,9 @@
-import { evictDurableObject } from 'cloudflare:test';
+import { evictDurableObject, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
+import type { BoardRoom } from '../src/boardRoom';
 import { Close, encodeClose } from '../src/wire';
 import { concat, sha256, toHex } from './bytes';
-import { type FakeAppSocket, type FakeBoardSocket, attachments, fakeApp, fakeBoard, room, setClock } from './fakes';
+import { type FakeAppSocket, type FakeBoardSocket, alarmAt, attachments, fakeApp, fakeBoard, meta, room, setClock } from './fakes';
 
 interface Room {
   board: FakeBoardSocket;
@@ -115,6 +116,35 @@ describe('channels', () => {
     await b2.signIn();
     expect((await r.board.closed).code).toBe(Close.replaced);
     expect(await app.closed).toEqual({ code: Close.restarted, reason: 'restarted' });
+  });
+
+  /** The room loses its board socket with no "board gone": its close does not find it signed in. */
+  async function boardLostUnseen(r: Room): Promise<void> {
+    await runInDurableObject(room(r.board.id), (_o: BoardRoom, state) => {
+      const ws = state.getWebSockets('board')[0];
+      ws.serializeAttachment({ ...(ws.deserializeAttachment() as object), authedAt: null });
+      ws.close(1000);
+    });
+    await r.board.closed;
+  }
+
+  it('a board signing in closes phones still holding a channel from a board socket that left unseen', async () => {
+    const r = await boardRoom();
+    const app = await phone(r, 0, 1);
+    await boardLostUnseen(r);
+    expect(app.ws.readyState).toBe(WebSocket.OPEN);
+    const b2 = await fakeBoard({ keyOf: r.board.keys });
+    await b2.signIn();
+    expect(await app.closed).toEqual({ code: Close.restarted, reason: 'restarted' });
+  });
+
+  it('the alarm closes phones still holding a channel when no board is in, with the last-seen time', async () => {
+    const r = await boardRoom();
+    const app = await phone(r, 0, 1);
+    await boardLostUnseen(r);
+    const seen = await meta(r.board.id, 'last_seen');
+    await alarmAt(r.board.id, (Number(seen) + 60) * 1000);
+    expect(await app.closed).toEqual({ code: Close.offline, reason: `offline ${seen}` });
   });
 
   it('drops board frames for a channel with no phone', async () => {
