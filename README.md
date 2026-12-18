@@ -21,13 +21,16 @@ For push notifications the board decides what to send, filters it per phone and 
 per phone. The relay adds the phone's device token and hands the request to Apple's push service
 (APNs), or for an Android phone to Firebase Cloud Messaging (FCM). It also tells phones, if they asked, when their heater has been offline for a while. Live
 cards (iOS Live Activities) are the exception: the board sends the card's content once, not sealed,
-and the relay sends it to each phone's card, starts a card on phones that want one, renews cards at 8 hours
-and greys them out when it loses the board.
+and the relay sends it to each phone's card, starts a card on phones that want one, renews cards
+before iOS ends them at 8 hours and greys them out when it loses the board.
 
 What the relay keeps: per board, the list of phone token hashes, when it was last seen, the
 phones' push registrations, and the board's last live record, which it gives back to the paired
-phones whose widgets are on; all of it is deleted after 90 days without the board. Its logs carry
-board ids, events and counts, never frames, tokens or client addresses.
+phones whose widgets are on. All of it is deleted 400 days after the relay last saw the board, the
+live record after 90 days or when its run ends and no phone reads it, and everything at once when
+the board turns the relay off. Its logs carry board ids, events and counts, never frames, tokens or
+client addresses. It counts push answers per service (no board id, no token) in Workers Analytics
+Engine.
 
 [PROTOCOL.md](PROTOCOL.md) has the wire format.
 
@@ -45,7 +48,9 @@ npm run typecheck
 
 ## Run your own
 
-You need a Cloudflare account with a domain on it.
+You need a Cloudflare account with a domain on it. The relay uses SQLite Durable Objects, rate
+limit bindings and Workers Analytics Engine; all three are on the Workers Free plan as well, within
+its daily limits. A connected board wakes its room about once a minute.
 
 1. In `wrangler.jsonc`, set `routes` to your own host (for example `relay.example.com`) and delete
    the `test` environment, or point its route at a second host (its `PUSH` binding names the main
@@ -54,14 +59,18 @@ You need a Cloudflare account with a domain on it.
 2. Deploy:
 
    ```bash
+   npm ci
    npx wrangler login
-   npx wrangler deploy
+   npx wrangler deploy --var COMMIT:$(git rev-parse --short HEAD)
    ```
 
-   The first deploy creates the custom domain's DNS record.
-3. In the app, set Settings, "Relay server" to your host.
+   The first deploy creates the custom domain's DNS record. `https://<your host>/v1/version`
+   then answers with the commit and the push services.
+3. In the app, open Settings, About and tap the version seven times. In Developer options, set
+   "Relay server" to your host. Turn on "Reach from anywhere" in the heater's settings: it shows
+   "Connected" when the board has signed in to your relay.
 
-That gives remote control. **Push notifications are optional:** on iPhone they need an Apple
+That gives remote control. Remote support access works only through the official relay. **Push notifications are optional:** on iPhone they need an Apple
 developer account and the app's bundle id (`BUNDLE_ID` in `wrangler.jsonc`), on Android the app's
 Firebase project, so the official app's notifications only work through the official relay. Without
 the three APNs secrets the relay answers an iPhone's push registration with 501 `push not
@@ -74,6 +83,11 @@ npx wrangler secret put APNS_KEY_ID     # its 10-character key id
 npx wrangler secret put APNS_TEAM_ID    # your team id
 npx wrangler secret put FCM_SERVICE_ACCOUNT < service-account.json   # the Firebase service account's key file
 ```
+
+Then list the services you set in the `PUSH_SERVICES` var (`"apns"`, `"fcm"`, both, or `""`).
+
+Other vars: `FORGET_DAYS` (400 by default) sets how long the relay keeps a board it does not see,
+and `EVENT_LOGS` `"0"` turns off the event log lines (the relay still logs failures and refusals).
 
 **Trying a board against a local relay:** a board connects only over TLS, so expose
 `npm run dev` through a Cloudflare quick tunnel (`cloudflared tunnel --url http://localhost:8787`),
