@@ -1,11 +1,12 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { type BoardRoom, SILENT_MS } from '../src/boardRoom';
+import type { BoardRoom } from '../src/boardRoom';
+import { SILENT_MS } from '../src/deadlines';
 import { RENEW_AFTER_S } from '../src/push/live';
-import type { ApnsItem } from '../src/push/types';
+import type { ApnsItem, PushOutcome } from '../src/push/types';
 import { decodeLive } from '../src/wire';
 import { concat, hex, sha256, toHex } from './bytes';
-import { type FakeBoardSocket, alarmAt, alarmTime, cardEnd, eventually, fakeApp, fakeBoard, fakeSender, logged, meta, register, room, rows, setClock } from './fakes';
+import { alarmAt, alarmTime, cardEnd, eventually, fakeApp, fakeBoard, fakeSender, logged, meta, register, registrations, room, rows, setClock, type FakeBoardSocket } from './fakes';
 
 const T = hex('16c1df6a87aaeae336a68c3cb93442b2246922a2edaee096e2439ee205578c0a');
 const H = hex('d91429cfba5c46b38cfeb129eb4f263b616323ad4d7c20aeb3430d641258e834');
@@ -65,8 +66,8 @@ async function board(): Promise<FakeBoardSocket> {
 /** Registers the live card tokens of slots 1 and 2. */
 async function registered(
   b: FakeBoardSocket,
-  p1: Record<string, unknown> = { startToken: START_1, iosVersion: '17.4' },
-  p2: Record<string, unknown> = { startToken: START_2, iosVersion: '18.1' },
+  p1: Record<string, unknown> = { startToken: START_1 },
+  p2: Record<string, unknown> = { startToken: START_2 },
 ): Promise<void> {
   expect((await register(b.id, T1, { env: 'production', ...p1 })).status).toBe(204);
   expect((await register(b.id, T, { env: 'sandbox', ...p2 })).status).toBe(204);
@@ -77,7 +78,7 @@ async function at(b: FakeBoardSocket, ms: number): Promise<void> {
 }
 
 async function row(id: string, slot: number): Promise<Record<string, SqlStorageValue>> {
-  return (await rows(id, 'registration')).find((r) => r.slot === slot)!;
+  return (await registrations(id)).find((r) => r.slot === slot)!;
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -101,7 +102,8 @@ describe('LIVE decoding', () => {
     expect(decodeLive(live(3, [1], blob(1)))).toBeNull();
     expect(decodeLive(live(1, [1], blob(1), { run: 0 }))).toBeNull();
     expect(decodeLive(good.subarray(0, 9))).toBeNull();
-    expect(decodeLive(live(1, [1], new Uint8Array(65)))).toBeNull();
+    expect(decodeLive(live(1, [1], new Uint8Array(128)))).not.toBeNull();
+    expect(decodeLive(live(1, [1], new Uint8Array(129)))).toBeNull();
   });
 });
 
@@ -109,7 +111,7 @@ describe('token environments', () => {
   it('a start or card token refused in its env is tried in the other once, remembered there, and the card follows its start; a device token is not', async () => {
     const b = await board();
     const DEVICE_2 = 'd2'.repeat(32);
-    await registered(b, { startToken: START_1, iosVersion: '18.1' }, { startToken: START_2, device: DEVICE_2, iosVersion: '18.1' });
+    await registered(b, { startToken: START_1 }, { startToken: START_2, device: DEVICE_2 });
     // The phone in slot 2 is a development build that has a production install's Live Activity tokens.
     const sender = await fakeSender(b.id, (i) => (i.token === DEVICE_2 || i.env === 'sandbox' ? 'gone' : 'sent'));
     b.send(live(0, [2], blob(1)));
@@ -119,7 +121,7 @@ describe('token environments', () => {
       [START_2, 'production'],
     ]);
     expect(await row(b.id, 2)).toMatchObject({ start_token: START_2, no_start_run: RUN });
-    expect((await register(b.id, T, { env: 'sandbox', startToken: START_2, device: DEVICE_2, activityToken: CARD_2, activityStartedAt: NOW_S, iosVersion: '18.1' })).status).toBe(204);
+    expect((await register(b.id, T, { env: 'sandbox', startToken: START_2, device: DEVICE_2, activityToken: CARD_2, activityStartedAt: NOW_S })).status).toBe(204);
     expect(await row(b.id, 2)).toMatchObject({ start_env: 'production', activity_env: 'production' });
     b.send(live(1, [2], blob(2)));
     await eventually(async () => (await sender.items()).length === 3);
@@ -132,6 +134,20 @@ describe('token environments', () => {
 });
 
 describe('a card that ended', () => {
+  it('a card that iOS ended at 8 hours with no renewal gets a push-to-start at the next update', async () => {
+    const b = await board();
+    await registered(b);
+    const sender = await fakeSender(b.id);
+    b.send(live(0, [1], blob(1)));
+    await eventually(async () => (await row(b.id, 1)).no_start_run === RUN);
+    expect((await register(b.id, T1, { env: 'production', startToken: START_1, activityToken: CARD_1, activityStartedAt: NOW_S })).status).toBe(204);
+    expect((await cardEnd(b.id, T1, { activityToken: CARD_1, dismissed: false })).status).toBe(204);
+    expect((await row(b.id, 1)).no_start_run).toBeNull();
+    b.send(live(1, [1], blob(2)));
+    await eventually(async () => (await sender.items()).length === 2);
+    expect((await sender.items()).map((i) => i.token)).toEqual([START_1, START_1]);
+  });
+
   it('drops its token; a card swiped away also blocks push-to-start for the rest of the run', async () => {
     const b = await board();
     await registered(b, { startToken: START_1, activityToken: CARD_1, activityStartedAt: NOW_S }, { startToken: START_2, activityToken: CARD_2, activityStartedAt: NOW_S });
@@ -188,13 +204,41 @@ describe('LIVE to Live Activity pushes', () => {
     expect((await row(b.id, 2)).no_start_run).toBe(RUN);
   });
 
-  it('iOS 17 gets no input-push-token', async () => {
+  it('a LIVE that comes while a push-to-start is still with the sender starts no second card', async () => {
     const b = await board();
     await registered(b);
-    const sender = await fakeSender(b.id);
+    const items: ApnsItem[] = [];
+    let release = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    await runInDurableObject(room(b.id), (o: BoardRoom) => {
+      o.pushSender = async (batch) => {
+        items.push(...(batch as ApnsItem[]));
+        await held;
+        return batch.map(() => 'sent');
+      };
+    });
+    b.send(live(0, [1], blob(1)));
+    await eventually(() => items.length === 1);
+    b.send(live(1, [1], blob(2)));
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    await eventually(async () => (await row(b.id, 1)).no_start_run === RUN);
+    expect(await b.quiet()).toBe(true);
+    expect(items.filter((i) => i.token === START_1)).toHaveLength(1);
+  });
+
+  it('a push-to-start that does not go is tried again at the next LIVE', async () => {
+    const b = await board();
+    await registered(b);
+    let answer: PushOutcome = 'failed';
+    const sender = await fakeSender(b.id, () => answer);
     b.send(live(0, [1], blob(1)));
     await eventually(async () => (await sender.items()).length === 1);
-    expect(aps((await sender.items())[0])['input-push-token']).toBeUndefined();
+    await eventually(async () => (await row(b.id, 1)).no_start_run === null);
+    answer = 'sent';
+    b.send(live(1, [1], blob(2)));
+    await eventually(async () => (await sender.items()).length === 2);
+    expect((await sender.items()).map((i) => i.token)).toEqual([START_1, START_1]);
   });
 
   it('an update goes to the card at priority 5, 10 when important, with the card start; none is dropped for coming soon', async () => {
@@ -273,29 +317,35 @@ describe('LIVE to Live Activity pushes', () => {
     await eventually(async () => (await row(b.id, 1)) === undefined);
   });
 
-  it('logs the LIVE event, its slots and each send by kind, never a token; a malformed LIVE is ignored', async () => {
+  it('logs a run\'s start and end and an update that failed, by kind and without slots or tokens; a malformed LIVE is ignored', async () => {
     const b = await board();
     await registered(b, { startToken: START_1, activityToken: CARD_1 });
-    await fakeSender(b.id);
+    let answer: PushOutcome = 'sent';
+    const sender = await fakeSender(b.id, () => answer);
     const log = vi.spyOn(console, 'log');
     b.send(new Uint8Array([0, 7, 1, 0]));
-    b.send(live(1, [1, 2], blob(1)));
+    b.send(live(0, [1, 2], blob(1)));
+    await eventually(() => logged(log).some((l) => l.includes('live start')));
+    b.send(live(1, [1, 2], blob(2)));
+    await eventually(async () => (await sender.items()).length === 3);
+    answer = 'failed';
+    b.send(live(1, [1], blob(3)));
     await eventually(() => logged(log).some((l) => l.includes('live update')));
     expect(b.ws.readyState).toBe(WebSocket.OPEN);
-    const lines = logged(log);
-    expect(lines).toContain(JSON.stringify({ board: b.id, event: 'live malformed' }));
-    expect(lines).toContain(
+    const lines = logged(log).filter((l) => l.includes('"live'));
+    expect(lines).toEqual([
+      JSON.stringify({ board: b.id, event: 'live malformed' }),
       JSON.stringify({
         board: b.id,
-        event: 'live update',
-        slots: [1, 2],
+        event: 'live start',
         sends: [
           { push: 'update', to: 'activity', env: 'production', outcome: 'sent' },
           { push: 'start', to: 'start', env: 'sandbox', outcome: 'sent' },
         ],
       }),
-    );
-    for (const l of lines) expect(l).not.toContain(CARD_1);
+      JSON.stringify({ board: b.id, event: 'live update', sends: [{ push: 'update', to: 'activity', env: 'production', outcome: 'failed' }] }),
+    ]);
+    for (const l of logged(log)) expect(l).not.toContain(CARD_1);
   });
 });
 
@@ -310,7 +360,7 @@ describe('a run that ended', () => {
     b.send(live(2, [2], blob(4)));
     await eventually(async () => (await meta(b.id, 'live_ended')) === NOW_S + 8);
     await at(b, NOW + 30_000);
-    const reg = { env: 'sandbox', startToken: START_2, iosVersion: '18.1' };
+    const reg = { env: 'sandbox', startToken: START_2 };
     expect((await register(b.id, T, { ...reg, activityToken: CARD_2, activityStartedAt: NOW_S })).status).toBe(204);
     await eventually(async () => (await sender.items()).length === 2);
     const e = (await sender.items())[1];
@@ -331,7 +381,7 @@ describe('a run that ended', () => {
 describe('the 8-hour renewal', () => {
   it('renews on the first update after 7 h 45 min: a new card, then the old one ends at once', async () => {
     const b = await board();
-    await registered(b, { startToken: START_1, activityToken: CARD_1, activityStartedAt: NOW_S - RENEW_AFTER_S + 1, iosVersion: '18.0' });
+    await registered(b, { startToken: START_1, activityToken: CARD_1, activityStartedAt: NOW_S - RENEW_AFTER_S + 1 });
     const sender = await fakeSender(b.id);
     b.send(live(1, [1], blob(1)));
     await eventually(async () => (await sender.items()).length === 1);
@@ -344,7 +394,7 @@ describe('the 8-hour renewal', () => {
     expect(start).toMatchObject({ token: START_1, priority: 10 });
     expect(aps(start)).toMatchObject({
       event: 'start',
-      'content-state': { record: b64(blob(2)), card: NOW_S + 20, relay: { renewed: true } },
+      'content-state': { record: b64(blob(2)), card: NOW_S + 20 },
       alert: { title: 'Flamekeeper', body: { 'loc-key': 'card.renewed' } },
       'input-push-token': 1,
     });
@@ -395,21 +445,21 @@ describe('lost contact', () => {
     return { b, sender };
   }
 
-  it('says so at 10 minutes and ends the card at 60, once each', async () => {
+  it('says so at 6 minutes and ends the card at 60, once each', async () => {
     const { b, sender } = await awayWithCard();
     const gone = NOW + 1000;
-    expect(await alarmTime(b.id)).toBe(gone + 10 * MIN);
-    await alarmAt(b.id, gone + 10 * MIN - 1);
+    expect(await alarmTime(b.id)).toBe(gone + 6 * MIN);
+    await alarmAt(b.id, gone + 6 * MIN - 1);
     expect(await sender.items()).toHaveLength(1);
-    await alarmAt(b.id, gone + 10 * MIN);
+    await alarmAt(b.id, gone + 6 * MIN);
     expect(await sender.items()).toHaveLength(2);
     const u = (await sender.items())[1];
     expect(u).toMatchObject({ token: CARD_1, priority: 10 });
     expect(aps(u)).toEqual({
-      timestamp: (gone + 10 * MIN) / 1000,
+      timestamp: (gone + 6 * MIN) / 1000,
       event: 'update',
       'content-state': { record: b64(blob(9)), card: NOW_S - 100, relay: { lostAt: NOW_S + 1 } },
-      'stale-date': (gone + 10 * MIN) / 1000,
+      'stale-date': (gone + 6 * MIN) / 1000,
     });
     expect(await alarmTime(b.id)).toBe(gone + 60 * MIN);
     await alarmAt(b.id, gone + 60 * MIN);
@@ -446,10 +496,10 @@ describe('lost contact', () => {
     // No lost-contact end, no offline push: the relay saw the board a minute ago, not at its sign-in.
     expect((await sender.items()).map((i) => i.pushType)).toEqual(['liveactivity']);
     expect(await meta(b.id, 'last_seen')).toBe(heard / 1000);
-    expect(await alarmTime(b.id)).toBe(heard + 10 * MIN);
+    expect(await alarmTime(b.id)).toBe(heard + 6 * MIN);
   });
 
-  it('a board back within 10 minutes sends nothing', async () => {
+  it('a board back within 6 minutes sends nothing', async () => {
     const { b, sender } = await awayWithCard();
     await at(b, NOW + 5 * MIN);
     const again = await fakeBoard({ keyOf: b.keys });
@@ -461,7 +511,7 @@ describe('lost contact', () => {
   it('the offline notification and the lost-contact update fire from one alarm', async () => {
     const { b, sender } = await awayWithCard(30);
     const gone = NOW + 1000;
-    await alarmAt(b.id, gone + 10 * MIN);
+    await alarmAt(b.id, gone + 6 * MIN);
     expect((await sender.items()).map((i) => i.pushType)).toEqual(['liveactivity', 'liveactivity']);
     expect(await alarmTime(b.id)).toBe(gone + 30 * MIN);
     await alarmAt(b.id, gone + 30 * MIN);
@@ -500,8 +550,8 @@ describe('keepalive', () => {
     expect(await app.closed).toEqual({ code: 4004, reason: `offline ${NOW_S + 45}` });
     expect(await meta(b.id, 'last_seen')).toBe(NOW_S + 45);
     // Lost contact counts from the last keepalive.
-    expect(await alarmTime(b.id)).toBe(NOW + 45_000 + 10 * MIN);
-    await alarmAt(b.id, NOW + 45_000 + 10 * MIN);
+    expect(await alarmTime(b.id)).toBe(NOW + 45_000 + 6 * MIN);
+    await alarmAt(b.id, NOW + 45_000 + 6 * MIN);
     expect(aps((await sender.items())[1])['content-state']).toMatchObject({ record: b64(blob(9)), relay: { lostAt: NOW_S + 45 } });
   });
 

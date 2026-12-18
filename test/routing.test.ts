@@ -63,4 +63,10 @@ describe('routing', () => {
       r.webSocket!.close(1000);
     }
   });
+
+  it('GET /v1/version tells the commit and the push services', async () => {
+    const r = await get('/v1/version', {});
+    expect(await r.json()).toEqual({ commit: null, apns: true, fcm: true });
+    expect(r.headers.get('Cache-Control')).toBe('no-store');
+  });
 });

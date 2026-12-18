@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { apnsForOffline } from '../src/push/apnsMessage';
+import { Close, Op } from '../src/wire';
 import { hex, sha256 } from './bytes';
-import { type FakeBoardSocket, alarmAt, alarmTime, eventually, fakeBoard, fakeSender, meta, register, rows, setClock } from './fakes';
+import { alarmAt, alarmTime, eventually, fakeApp, fakeBoard, fakeSender, meta, register, registrations, setClock, storedNothing, type FakeBoardSocket } from './fakes';
 
 const T = hex('16c1df6a87aaeae336a68c3cb93442b2246922a2edaee096e2439ee205578c0a');
 const H = hex('d91429cfba5c46b38cfeb129eb4f263b616323ad4d7c20aeb3430d641258e834');
@@ -74,8 +75,8 @@ describe('heater offline watcher', () => {
         ...apnsForOffline(b.id, T0 / 1000),
       },
     ]);
-    expect(await rows(b.id, 'registration')).toMatchObject([{ slot: 2, offline_sent: 1 }]);
-    expect(await alarmTime(b.id)).toBe(T0 + 90 * DAY); // only the forget deadline is left
+    expect(await registrations(b.id)).toMatchObject([{ slot: 2, offline_sent: 1 }]);
+    expect(await alarmTime(b.id)).toBe(T0 + 400 * DAY); // only the forget deadline is left
     await alarmAt(b.id, T0 + 120 * MIN);
     expect(await sender.items()).toHaveLength(1);
   });
@@ -103,7 +104,7 @@ describe('heater offline watcher', () => {
     const { b, sender } = await awayWith(null, 30);
     await alarmAt(b.id, T0 + 30 * MIN);
     const again = await backAt(b, T0 + 40 * MIN);
-    expect(await rows(b.id, 'registration')).toMatchObject([{ slot: 2, offline_sent: 0 }]);
+    expect(await registrations(b.id)).toMatchObject([{ slot: 2, offline_sent: 0 }]);
     again.ws.close(1000);
     await again.closed;
     await alarmAt(b.id, T0 + 70 * MIN);
@@ -112,7 +113,7 @@ describe('heater offline watcher', () => {
 
   it('delay 0 never notifies', async () => {
     const { b, sender } = await awayWith(0, 0);
-    expect(await alarmTime(b.id)).toBe(T0 + 90 * DAY);
+    expect(await alarmTime(b.id)).toBe(T0 + 400 * DAY);
     await alarmAt(b.id, T0 + DAY);
     expect(await sender.items()).toEqual([]);
   });
@@ -132,10 +133,26 @@ describe('heater offline watcher', () => {
     expect((await register(b.id, T, { env: 'sandbox', startToken: 'cc'.repeat(32), offlineAfter: 30 })).status).toBe(204);
     await alarmAt(b.id, T0 + 30 * MIN);
     expect(await sender.items()).toEqual([]);
-    expect(await alarmTime(b.id)).toBe(T0 + 90 * DAY);
+    expect(await alarmTime(b.id)).toBe(T0 + 400 * DAY);
     expect((await register(b.id, T, { env: 'sandbox', device: DEVICE_2, offlineAfter: 30 })).status).toBe(204);
     expect(await alarmTime(b.id)).toBe(T0 + 30 * MIN);
     await alarmAt(b.id, T0 + 31 * MIN);
     expect((await sender.items()).map((i) => i.token)).toEqual([DEVICE_2]);
+  });
+
+  it('a board that leaves: its phones get 4007, no offline push, no lost contact, nothing stored', async () => {
+    const b = await fakeBoard();
+    await b.signIn();
+    await b.roster([[2, H]]);
+    expect((await register(b.id, T, { env: 'sandbox', device: DEVICE_2, offlineAfter: 30 })).status).toBe(204);
+    const sender = await fakeSender(b.id);
+    const app = await fakeApp(b.id, T);
+    await b.next(); // OPEN
+    b.send(new Uint8Array([0, Op.leave]));
+    expect(await app.closed).toEqual({ code: Close.left, reason: 'left' });
+    expect((await b.closed).code).toBe(1000);
+    await eventually(() => storedNothing(b.id));
+    expect(await sender.items()).toEqual([]);
+    expect((await register(b.id, T, { env: 'sandbox', device: DEVICE_2 })).status).toBe(401);
   });
 });

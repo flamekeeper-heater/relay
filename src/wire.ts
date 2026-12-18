@@ -31,16 +31,18 @@ export const PONG = 'pong';
 /** The longest message the relay accepts in each direction (the board's frames are at most 1 + 1024 bytes). */
 export const MAX_MESSAGE = 2048;
 
-export const Op = { challenge: 1, auth: 2, roster: 3, open: 4, close: 5, push: 6, live: 7 } as const;
+export const Op = { challenge: 1, auth: 2, roster: 3, open: 4, close: 5, push: 6, live: 7, ready: 8, leave: 9 } as const;
 
 export const Close = {
-  /** The board sent no keepalive: the relay takes it as gone. */
+  /** The board or an admitted phone sent no keepalive: the relay takes it as gone. */
   silent: 1001,
   /** A text message other than the keepalive. */
   unsupported: 1003,
   /** A bad first message, or no token within 10 s. */
   policy: 1008,
   tooBig: 1009,
+  /** The relay changed its storage layout: the board signs in again and sends its roster. */
+  relayUpdated: 1012,
   replaced: 4001,
   authFailed: 4002,
   notPaired: 4003,
@@ -48,6 +50,8 @@ export const Close = {
   full: 4005,
   /** The board signed in again on a newer socket: connect again immediately. */
   restarted: 4006,
+  /** The board left the relay ("Reach from anywhere" off, or a factory reset): the relay keeps nothing of it. */
+  left: 4007,
 } as const;
 
 export const CHALLENGE_BYTES = 32;
@@ -67,6 +71,9 @@ export interface Auth {
 export function encodeChallenge(c: Uint8Array): Uint8Array {
   return concat(new Uint8Array([0, Op.challenge]), c);
 }
+
+/** READY: the board's sign-in passed. */
+export const READY = new Uint8Array([0, Op.ready]);
 
 /** `00 02` ‖ public key (65) ‖ signature r ‖ s (64): exactly 131 bytes. */
 export function decodeAuth(m: Uint8Array): Auth | null {
@@ -133,7 +140,7 @@ export const LiveEvent = { start: 0, update: 1, end: 2 } as const;
 export const LIVE_EVENT_NAMES = ['start', 'update', 'end'] as const;
 const LIVE_HEAD = 9;
 /** The longest record that a LIVE can carry; the relay sends it on and does not read it. */
-const RECORD_MAX = 64;
+const RECORD_MAX = 128;
 
 export interface Live {
   event: 0 | 1 | 2;
@@ -149,7 +156,7 @@ export interface Live {
   record: Uint8Array;
 }
 
-/** LIVE: `00 07` ‖ u8 event 0-2 ‖ u8 flags ‖ u32 run id (not 0) ‖ u8 slots ‖ the record (1-64 bytes). */
+/** LIVE: `00 07` ‖ u8 event 0-2 ‖ u8 flags ‖ u32 run id (not 0) ‖ u8 slots ‖ the record (1-128 bytes). */
 export function decodeLive(m: Uint8Array): Live | null {
   if (m.length <= LIVE_HEAD || m.length > LIVE_HEAD + RECORD_MAX || m[0] !== 0 || m[1] !== Op.live) return null;
   const event = m[2];

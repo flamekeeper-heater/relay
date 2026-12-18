@@ -142,6 +142,7 @@ describe('app admission', () => {
     b.send(await b.auth(c.subarray(2)));
     await b.roster([[2, H]]);
     await fakeApp(b.id, T);
+    expect(toHex(await b.next())).toBe('0008'); // READY
     expect(toHex(await b.next())).toBe('00040102');
   });
 

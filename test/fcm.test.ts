@@ -1,13 +1,13 @@
 import { runInDurableObject } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
-import type { Env as RelayEnv } from '../src/index';
+import type { Env as RelayEnv } from '../src/env';
 import { parseServiceAccount } from '../src/push/fcm';
 import { type PushSender, fcmOutcomeOf } from '../src/push/pushSender';
 import { parseRegistration } from '../src/push/registry';
 import type { FcmItem, PushItem } from '../src/push/types';
 import { concat, hex, sha256 } from './bytes';
-import { alarmAt, eventually, fakeBoard, fakeSender, meta, register, rows, setClock } from './fakes';
+import { alarmAt, eventually, fakeBoard, fakeSender, meta, register, registrations, setClock } from './fakes';
 
 const T = hex('16c1df6a87aaeae336a68c3cb93442b2246922a2edaee096e2439ee205578c0a');
 const H = hex('d91429cfba5c46b38cfeb129eb4f263b616323ad4d7c20aeb3430d641258e834');
@@ -30,7 +30,6 @@ describe('FCM registration', () => {
       startToken: null,
       activityToken: null,
       activityStartedAt: null,
-      iosVersion: null,
       fcm: FCM,
     });
     expect(parseRegistration(JSON.stringify({ fcm: FCM }))?.offlineAfter).toBe(0);
@@ -72,7 +71,7 @@ describe('pushes to an Android phone', () => {
     expect(quiet.priority).toBe('normal');
     dead = true;
     b.send(concat(new Uint8Array([0, 6, 1, 1, 2, blob.length]), blob));
-    await eventually(async () => (await rows(b.id, 'registration')).length === 0);
+    await eventually(async () => (await registrations(b.id)).length === 0);
   });
 
   it('the offline push goes to FCM with the last-seen time and the collapse key', async () => {
@@ -119,7 +118,7 @@ interface Google {
 /** The one sender with the test account, a clock at NOW, and a fake Google; `fcm(n)` answers the n-th message. */
 async function fakeGoogle(json: string, fcm: (n: number) => [number, string?] = () => [200]): Promise<Google> {
   const g: Google = { assertions: [], messages: [] };
-  await runInDurableObject((env as unknown as RelayEnv).PUSH.getByName('apns'), async (o: PushSender, state) => {
+  await runInDurableObject((env as unknown as RelayEnv).PUSH.getByName('push'), async (o: PushSender, state) => {
     await state.storage.deleteAll();
     o.access = null;
     (o as unknown as { env: RelayEnv }).env = { ...(env as unknown as RelayEnv), FCM_SERVICE_ACCOUNT: json };
@@ -140,7 +139,7 @@ async function fakeGoogle(json: string, fcm: (n: number) => [number, string?] = 
 }
 
 const ITEM: FcmItem = { service: 'fcm', token: FCM, priority: 'high', ttlS: 86_400, data: { b: 'board', c: '1', d: 'AAEC' } };
-const send = (items: PushItem[]) => (env as unknown as RelayEnv).PUSH.getByName('apns').send(items);
+const send = (items: PushItem[]) => (env as unknown as RelayEnv).PUSH.getByName('push').send(items);
 
 describe('the FCM sender', () => {
   it('reads the service account from the secret', () => {
@@ -199,7 +198,7 @@ describe('the FCM sender', () => {
   it('APNs and FCM items in one call each get their own answer, in order', async () => {
     const { json } = await testAccount();
     await fakeGoogle(json, () => [404, 'UNREGISTERED']);
-    await runInDurableObject((env as unknown as RelayEnv).PUSH.getByName('apns'), (o: PushSender) => {
+    await runInDurableObject((env as unknown as RelayEnv).PUSH.getByName('push'), (o: PushSender) => {
       o.fetchApns = async () => new Response(null, { status: 200 });
     });
     const apns = { env: 'sandbox' as const, token: 'aa'.repeat(32), pushType: 'alert' as const, expiration: NOW_S + 60, payload: {} };

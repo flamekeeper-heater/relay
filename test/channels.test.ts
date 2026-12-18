@@ -1,9 +1,9 @@
-import { evictDurableObject, runInDurableObject } from 'cloudflare:test';
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import type { BoardRoom } from '../src/boardRoom';
 import { Close, encodeClose } from '../src/wire';
 import { concat, sha256, toHex } from './bytes';
-import { type FakeAppSocket, type FakeBoardSocket, alarmAt, attachments, fakeApp, fakeBoard, meta, room, setClock } from './fakes';
+import { type FakeAppSocket, type FakeBoardSocket, alarmAt, attachments, fakeApp, fakeBoard, meta, room, setClock, tables } from './fakes';
 
 interface Room {
   board: FakeBoardSocket;
@@ -205,4 +205,31 @@ describe('channels', () => {
     r.board.send(new Uint8Array([1, 9]));
     expect(toHex(await app.next())).toBe('09');
   });
+
+  it('closes a phone that sent no keepalive for 120 s with 1001, and tells the board', async () => {
+    const r = await boardRoom();
+    const app = await phone(r, 0, 1);
+    const [a] = await attachments(r.board.id, 'app');
+    const now = (a.since as number) + 120_000;
+    await runInDurableObject(room(r.board.id), (o: BoardRoom) => {
+      o.clock = () => now;
+      o.pingAt = (ws) => ((ws.deserializeAttachment() as { role: string }).role === 'board' ? now : null);
+    });
+    await runDurableObjectAlarm(room(r.board.id));
+    expect(await app.closed).toEqual({ code: Close.silent, reason: 'silent' });
+    expect(toHex(await r.board.next())).toBe(toHex(encodeClose(1, Close.silent)));
+  });
+
+  it('a room with tables of another layout is emptied: the board is closed 1012 to sign in again', async () => {
+    const r = await boardRoom();
+    await runInDurableObject(room(r.board.id), (_o: BoardRoom, state) => {
+      state.storage.kv.delete('schema');
+    });
+    await evictDurableObject(room(r.board.id));
+    await fakeApp(r.board.id, r.tokens[0]); // wakes the room
+    expect(await r.board.closed).toEqual({ code: Close.relayUpdated, reason: 'relay updated' });
+    expect(await meta(r.board.id, 'last_seen')).toBeNull();
+    expect(await tables(r.board.id)).toEqual([]);
+  });
 });
+

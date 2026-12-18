@@ -1,6 +1,8 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { boardIdOf } from '../src/boardId';
 import { Close, Op } from '../src/wire';
+import { concat } from './bytes';
 import type { BoardRoom } from '../src/boardRoom';
 import { attachments, eventually, fakeApp, fakeBoard, logged, meta, newKeys, randomId, room, setClock, storedNothing } from './fakes';
 
@@ -28,11 +30,20 @@ describe('board sign-in', () => {
     expect((await b.closed).code).toBe(Close.authFailed);
   });
 
-  it('refuses a signature over another host', async () => {
+  it('refuses a signature over another host, and says which host the relay saw', async () => {
     const b = await fakeBoard();
     const c = await b.next();
     b.send(await b.auth(c.subarray(2), 'relay.example.com'));
-    expect((await b.closed).code).toBe(Close.authFailed);
+    expect(await b.closed).toEqual({ code: Close.authFailed, reason: 'bad signature for host relay.flamekeeper.app' });
+  });
+
+  it('refuses a 65-byte key that hashes to the id but is not a point on the curve', async () => {
+    const key = new Uint8Array(65).fill(7);
+    key[0] = 4;
+    const b = await fakeBoard({ id: await boardIdOf(key) });
+    await b.next();
+    b.send(concat(new Uint8Array([0, Op.auth]), key, new Uint8Array(64)));
+    expect(await b.closed).toEqual({ code: Close.authFailed, reason: 'bad key' });
   });
 
   it('checks the host as the board dialled it, port included', async () => {
@@ -158,10 +169,10 @@ describe('board sign-in', () => {
     await eventually(() => storedNothing(b.id));
   });
 
-  it('forgets a board unseen for 90 days', async () => {
+  it('forgets a board unseen for 400 days', async () => {
     for (const [days, kept] of [
-      [91, false],
-      [89, true],
+      [401, false],
+      [399, true],
     ] as const) {
       const b = await fakeBoard();
       await b.signIn();

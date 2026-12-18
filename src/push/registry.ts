@@ -24,7 +24,6 @@ export interface RegistrationBody {
   activityToken: string | null;
   /** When the card behind `activityToken` started, UTC seconds; null without that token. */
   activityStartedAt: number | null;
-  iosVersion: string | null;
   /** An Android phone's FCM registration token. With it, the APNs keys are all null and `env` is unused. */
   fcm: string | null;
 }
@@ -34,7 +33,6 @@ const FCM_TOKEN = /^[A-Za-z0-9_:.-]{32,1024}$/;
 
 /** An APNs token: 32 to 256 whole bytes, as lowercase hex. Apple sets no length; a simulator's push-to-start token is 128. */
 const TOKEN = /^(?:[0-9a-f]{2}){32,256}$/;
-const IOS_VERSION = /^\d{1,3}(?:\.\d{1,3}){1,2}$/;
 const UTC_MAX = 0xffffffff;
 
 export const isToken = (x: unknown): x is string => typeof x === 'string' && TOKEN.test(x);
@@ -60,15 +58,14 @@ function onlyKeys(o: Record<string, unknown>, keys: string[]): boolean {
 export function parseRegistration(body: string): RegistrationBody | null {
   const o = jsonObject(body);
   if (o && 'fcm' in o) return parseFcmRegistration(o);
-  if (!o || !onlyKeys(o, ['env', 'device', 'offlineAfter', 'startToken', 'activityToken', 'activityStartedAt', 'iosVersion'])) return null;
+  if (!o || !onlyKeys(o, ['env', 'device', 'offlineAfter', 'startToken', 'activityToken', 'activityStartedAt'])) return null;
   const device = orNull(o.device, isToken);
   const startToken = orNull(o.startToken, isToken);
   const activityToken = orNull(o.activityToken, isToken);
   const startedAt = orNull(o.activityStartedAt, (x): x is number => Number.isInteger(x) && (x as number) >= 0 && (x as number) <= UTC_MAX);
-  const iosVersion = orNull(o.iosVersion, (x): x is string => typeof x === 'string' && IOS_VERSION.test(x));
   const offlineAfter = o.offlineAfter ?? 0;
   if (o.env !== 'sandbox' && o.env !== 'production') return null;
-  if (device === undefined || startToken === undefined || activityToken === undefined || startedAt === undefined || iosVersion === undefined) return null;
+  if (device === undefined || startToken === undefined || activityToken === undefined || startedAt === undefined) return null;
   if (!OFFLINE_CHOICES.includes(offlineAfter)) return null;
   if (device === null && startToken === null && activityToken === null) return null;
   return {
@@ -78,7 +75,6 @@ export function parseRegistration(body: string): RegistrationBody | null {
     startToken,
     activityToken,
     activityStartedAt: activityToken === null ? null : startedAt,
-    iosVersion,
     fcm: null,
   };
 }
@@ -94,7 +90,6 @@ function parseFcmRegistration(o: Record<string, unknown>): RegistrationBody | nu
     startToken: null,
     activityToken: null,
     activityStartedAt: null,
-    iosVersion: null,
     fcm: o.fcm,
   };
 }
@@ -144,9 +139,4 @@ export function parseBearer(h: string | null): Uint8Array | null {
   if (!m) return null;
   const out = Uint8Array.from(atob(m[1].replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
   return out.length === TOKEN_BYTES ? out : null;
-}
-
-/** The major version of `major.minor[.patch]`, 0 when unknown. */
-export function iosMajor(v: string | null): number {
-  return v ? Number.parseInt(v, 10) || 0 : 0;
 }

@@ -4,43 +4,10 @@
 // same object, as does the phone's fetch of the board's last live record (`/v1/app/<id>/live`).
 
 import { BoardRoom } from './boardRoom';
+import { type Env, apnsAvailable, fcmAvailable, pushAvailable } from './env';
 import { PushSender } from './push/pushSender';
+import { REGISTRATION_MAX } from './push/registry';
 import { SUBPROTOCOL, parsePath } from './wire';
-
-export interface Env {
-  BOARD: DurableObjectNamespace<BoardRoom>;
-  /** The one APNs sender (named "apns"). */
-  PUSH: DurableObjectNamespace<PushSender>;
-  BOARD_CONNECTS: RateLimit;
-  APP_CONNECTS: RateLimit;
-  /** PUSH messages per board id. */
-  PUSH_RATE: RateLimit;
-  /** The app's bundle id, the APNs topic. */
-  BUNDLE_ID: string;
-  /** "1" when Apple grants the Critical Alerts entitlement: then the relay sends class 3 as critical. */
-  CRITICAL_ALERTS?: string;
-  /** The APNs signing key (.p8), its key id and the team id. Secrets, set only on the official relay. */
-  APNS_KEY_P8?: string;
-  APNS_KEY_ID?: string;
-  APNS_TEAM_ID?: string;
-  /** The Firebase service account's JSON key file, for FCM (Android). A secret, set only on the official relay. */
-  FCM_SERVICE_ACCOUNT?: string;
-}
-
-/** Whether this relay can send to iPhones: only with all three APNs secrets (a self-hosted relay has none). */
-export function apnsAvailable(env: Env): boolean {
-  return !!(env.APNS_KEY_P8 && env.APNS_KEY_ID && env.APNS_TEAM_ID);
-}
-
-/** Whether this relay can send to Android phones: only with the FCM secret. */
-export function fcmAvailable(env: Env): boolean {
-  return !!env.FCM_SERVICE_ACCOUNT;
-}
-
-/** Whether this relay can send pushes at all. */
-export function pushAvailable(env: Env): boolean {
-  return apnsAvailable(env) || fcmAvailable(env);
-}
 
 function offersSubprotocol(request: Request): boolean {
   const offered = request.headers.get('Sec-WebSocket-Protocol') ?? '';
@@ -64,6 +31,9 @@ export function limitKey(ip: string): string {
 
 export async function handle(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
+  if (url.pathname === '/v1/version') {
+    return Response.json({ commit: env.COMMIT ?? null, apns: apnsAvailable(env), fcm: fcmAvailable(env) }, { headers: { 'Cache-Control': 'no-store' } });
+  }
   const path = parsePath(url.pathname);
   if (!path) return new Response('Not found', { status: 404 });
   if (url.protocol !== 'https:' && !LOCAL_HOSTS.has(url.hostname)) return new Response('TLS required', { status: 403 });
@@ -75,8 +45,12 @@ export async function handle(request: Request, env: Env): Promise<Response> {
       return new Response('WebSocket only', { status: 426, headers: { Upgrade: 'websocket' } });
     }
     if (!offersSubprotocol(request)) return new Response(`Subprotocol ${SUBPROTOCOL} required`, { status: 400 });
-  } else if (path.role !== 'live' && !pushAvailable(env)) {
-    return new Response('push not available', { status: 501 });
+  } else if (request.method === 'PUT' || request.method === 'POST') {
+    if (!pushAvailable(env)) return new Response('push not available', { status: 501 });
+    // The body's size is known before the board's room reads it.
+    const length = request.headers.get('Content-Length');
+    if (request.body !== null && length === null) return new Response('Length required', { status: 411 });
+    if (Number(length ?? 0) > REGISTRATION_MAX) return new Response('Too large', { status: 413 });
   }
   return env.BOARD.getByName(path.id).fetch(request);
 }

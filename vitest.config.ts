@@ -2,7 +2,7 @@ import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
 
 // Tests run inside workerd with the Worker and its Durable Object from wrangler.jsonc. The relay's
-// own log lines show only for failing tests. Dummy APNs and FCM secrets make push available. No
+// own log lines show only for failing tests. Dummy APNs and FCM secrets let the sender sign. No
 // test reaches Apple or Google: pushes go through a fake sender, or the sender's fetch is a fake.
 export default defineConfig({
   plugins: [

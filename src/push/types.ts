@@ -1,4 +1,4 @@
-// What the board's room keeps per phone and what it gives the APNs sender.
+// What the board's room keeps per phone and what it gives the push sender.
 
 export type ApnsEnv = 'sandbox' | 'production';
 export type PushType = 'alert' | 'liveactivity' | 'widgets' | 'controls';
@@ -27,8 +27,6 @@ export type Registration = {
    */
   start_env: ApnsEnv | null;
   activity_env: ApnsEnv | null;
-  /** The phone's iOS version, `major.minor[.patch]`. */
-  ios: string | null;
   /** An Android phone's FCM registration token (alerts). Such a row has no APNs token, and its `env` is unused. */
   fcm: string | null;
   /** The run in which this phone gets no more push-to-start: it got one, or the user swiped its card away. */
@@ -82,9 +80,9 @@ export const isFcm = (i: PushItem): i is FcmItem => 'service' in i && i.service 
 
 /**
  * One APNs or FCM request for a slot. It has the token that it uses (a `gone` answer forgets that
- * token). It also has what to record when APNs accepts it: the card is over (`forgetCard`), or the
- * relay sent a push-to-start in `run` (`started`). `next` goes only after APNs accepts this one (a
- * renewal: the old card's end).
+ * token). It also has what it records: the card is over when APNs accepts it (`forgetCard`), or it
+ * is a push-to-start in `run` (`started`). `next` goes only after APNs accepts this one (a renewal:
+ * the old card's end).
  */
 export interface Send {
   slot: number;
@@ -101,7 +99,7 @@ export interface Send {
  * `gone`: the token is not valid, so the relay forgets it. This is APNs' 410, BadDeviceToken and
  * DeviceTokenNotForTopic, and FCM's UNREGISTERED and SENDER_ID_MISMATCH.
  */
-export type ApnsOutcome = 'sent' | 'gone' | 'failed';
+export type PushOutcome = 'sent' | 'gone' | 'failed';
 
 /** Sends the items; answers one outcome per item, in order. */
-export type PushSend = (items: PushItem[]) => Promise<ApnsOutcome[]>;
+export type PushSend = (items: PushItem[]) => Promise<PushOutcome[]>;

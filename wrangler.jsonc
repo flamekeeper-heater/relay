@@ -14,13 +14,14 @@
   "routes": [{ "pattern": "relay.flamekeeper.app", "custom_domain": true }],
 
   // The APNs topic, and "1" when Apple grants the Critical Alerts entitlement (then the relay
-  // sends class 3 as critical, otherwise as time-sensitive). The APNs key uses three secrets, and
-  // the FCM service account uses one (README.md). Without them, the relay answers registrations
-  // "push not available".
-  "vars": { "BUNDLE_ID": "app.flamekeeper.Flamekeeper", "CRITICAL_ALERTS": "0" },
+  // sends class 3 as critical, otherwise as time-sensitive). PUSH_SERVICES names the push services
+  // that this relay offers; the APNs key uses three secrets, and the FCM service account uses one
+  // (README.md). A relay without push leaves PUSH_SERVICES empty: it answers registrations "push not
+  // available". FORGET_DAYS (default 400) and EVENT_LOGS ("0": errors only) are optional.
+  "vars": { "BUNDLE_ID": "app.flamekeeper.Flamekeeper", "CRITICAL_ALERTS": "0", "PUSH_SERVICES": "apns,fcm" },
 
   // One Durable Object per board id: the board's socket, its phones' sockets, the roster and the
-  // push registrations (SQLite). One more, named "apns", sends every push to Apple and to FCM.
+  // push registrations (SQLite). One more, named "push", sends every push to Apple and to FCM.
   "durable_objects": {
     "bindings": [
       { "name": "BOARD", "class_name": "BoardRoom" },
@@ -34,6 +35,9 @@
 
   // Connects per client address each minute (Workers rate limiting). A namespace_id must be unique
   // in the Cloudflare account: change these if another Worker in the account uses them.
+  // The push sender's answer counts, for a daily check that pushes go out (no board id, no token).
+  "analytics_engine_datasets": [{ "binding": "PUSH_STATS", "dataset": "flamekeeper_push" }],
+
   "ratelimits": [
     { "name": "BOARD_CONNECTS", "namespace_id": "4001", "simple": { "limit": 20, "period": 60 } },
     { "name": "APP_CONNECTS", "namespace_id": "4002", "simple": { "limit": 60, "period": 60 } },
@@ -45,12 +49,14 @@
     // A test deployment next to the official one: `npx wrangler deploy --env test`.
     "test": {
       "routes": [{ "pattern": "relay-test.flamekeeper.app", "custom_domain": true }],
-      // An environment does not inherit vars: these are the same as above.
-      "vars": { "BUNDLE_ID": "app.flamekeeper.Flamekeeper", "CRITICAL_ALERTS": "0" },
+      // An environment does not inherit vars or bindings: these are the same as above. The push
+      // secrets are only on the official relay, where its push sender reads them.
+      "vars": { "BUNDLE_ID": "app.flamekeeper.Flamekeeper", "CRITICAL_ALERTS": "0", "PUSH_SERVICES": "apns,fcm" },
+      "analytics_engine_datasets": [{ "binding": "PUSH_STATS", "dataset": "flamekeeper_push" }],
       "durable_objects": {
         "bindings": [
           { "name": "BOARD", "class_name": "BoardRoom" },
-          // The official relay's APNs sender. Both deployments sign with one APNs key. Apple
+          // The official relay's push sender. Both deployments sign with one APNs key. Apple
           // refuses new provider tokens for a key more often than every 20 minutes, so one
           // object makes them. For a deployment with its own APNs key, remove "script_name".
           { "name": "PUSH", "class_name": "PushSender", "script_name": "flamekeeper-relay" }

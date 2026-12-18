@@ -1,21 +1,22 @@
-// The one object that talks to APNs and FCM (named "apns"). Every board's room gives it its items
+// The one object that talks to APNs and FCM (named "push"). Every board's room gives it its items
 // through RPC, so all rooms share one APNs provider token and one FCM access token. The object keeps
 // these tokens in its storage across restarts and deploys. A relay that shares its APNs key with
 // another deployment must share this object too (wrangler.jsonc, `script_name`). The reason: Apple
 // refuses new tokens for a key more often than every 20 minutes. The object answers one outcome per
-// item. It logs counts per APNs and FCM answer, never a board id, a token or a payload.
+// item. It logs counts per APNs and FCM answer, never a board id, a token or a payload, and writes
+// the same counts to Workers Analytics Engine (`PUSH_STATS`). Only this object reads the push secrets.
 
 import { DurableObject } from 'cloudflare:workers';
-import type { Env } from '../index';
+import { type Env, eventLogs } from '../env';
 import { TOKEN_MIN_S, TOKEN_REUSE_S, apnsJwt, apnsRequest, importApnsKey } from './apns';
 import { ACCESS_TOKEN_MARGIN_S, type ServiceAccount, accessTokenRequest, fcmErrorOf, fcmRequest, googleJwt, importGoogleKey, parseServiceAccount } from './fcm';
-import { type ApnsItem, type ApnsOutcome, type FcmItem, type PushItem, isFcm } from './types';
+import { type ApnsItem, type PushOutcome, type FcmItem, type PushItem, isFcm } from './types';
 
 /** After a 429 or 5xx (or no answer), the sender tries once more after this time. */
 const RETRY_MS = 2000;
 
 /** What one APNs answer means for the push: `retry` once for 429, 5xx and no answer. */
-export function outcomeOf(status: number, reason: string | null): ApnsOutcome | 'retry' {
+export function outcomeOf(status: number, reason: string | null): PushOutcome | 'retry' {
   if (status === 200) return 'sent';
   if (status === 410) return 'gone';
   if (status === 400 && (reason === 'BadDeviceToken' || reason === 'DeviceTokenNotForTopic')) return 'gone';
@@ -24,7 +25,7 @@ export function outcomeOf(status: number, reason: string | null): ApnsOutcome | 
 }
 
 /** What one FCM answer means: `reauth` once for 401 (the access token), `retry` once for 429, 5xx and no answer. */
-export function fcmOutcomeOf(status: number, code: string | null): ApnsOutcome | 'retry' | 'reauth' {
+export function fcmOutcomeOf(status: number, code: string | null): PushOutcome | 'retry' | 'reauth' {
   if (status === 200) return 'sent';
   if (code === 'UNREGISTERED' || code === 'SENDER_ID_MISMATCH' || status === 404) return 'gone';
   if (status === 401) return 'reauth';
@@ -60,10 +61,10 @@ export class PushSender extends DurableObject<Env> {
   /** The FCM access token in use (or the fetch in progress); null until first use. */
   access: Promise<AccessToken> | null = null;
 
-  async send(items: PushItem[]): Promise<ApnsOutcome[]> {
+  async send(items: PushItem[]): Promise<PushOutcome[]> {
     const apns = items.flatMap((item, i) => (isFcm(item) ? [] : [{ item, i }]));
     const fcm = items.flatMap((item, i) => (isFcm(item) ? [{ item, i }] : []));
-    const outcomes: ApnsOutcome[] = items.map(() => 'failed');
+    const outcomes: PushOutcome[] = items.map(() => 'failed');
     const [a, f] = await Promise.all([
       this.batch('apns', apns.map((x) => x.item), (item, counts) => this.one(item, counts)),
       this.batch('fcm', fcm.map((x) => x.item), (item, counts) => this.fcmOne(item, counts)),
@@ -74,18 +75,30 @@ export class PushSender extends DurableObject<Env> {
   }
 
   /** Sends one service's items and logs its answer counts. Each outcome is 'failed' if its key cannot sign. */
-  private async batch<T>(service: 'apns' | 'fcm', items: T[], one: (item: T, counts: Record<string, number>) => Promise<ApnsOutcome>): Promise<ApnsOutcome[]> {
+  private async batch<T>(service: 'apns' | 'fcm', items: T[], one: (item: T, counts: Record<string, number>) => Promise<PushOutcome>): Promise<PushOutcome[]> {
     if (items.length === 0) return [];
     const counts: Record<string, number> = {};
     try {
       const outcomes = await Promise.all(items.map((item) => one(item, counts)));
-      console.log({ event: service, answers: counts });
+      this.record(service, counts);
       return outcomes;
     } catch (e) {
       // The key did not import or sign, or no access token came: the sender can send nothing.
       console.log({ event: `${service} failed`, error: e instanceof Error ? e.name : 'unknown' });
+      this.env.PUSH_STATS.writeDataPoint({ blobs: [service, 'no key'], doubles: [items.length], indexes: [service] });
       return items.map(() => 'failed');
     }
+  }
+
+  /**
+   * Logs and counts one batch's answers. A 401 or 403 that is not an expired APNs token means that
+   * the service refuses the relay's key: every push fails until the key is fixed, so it is an error.
+   */
+  private record(service: 'apns' | 'fcm', counts: Record<string, number>): void {
+    for (const [answer, n] of Object.entries(counts)) this.env.PUSH_STATS.writeDataPoint({ blobs: [service, answer], doubles: [n], indexes: [service] });
+    const refused = Object.keys(counts).some((a) => /^40[13]\b/.test(a) && a !== '403 ExpiredProviderToken');
+    if (refused) console.log({ event: `${service} refused the key`, answers: counts });
+    else if (eventLogs(this.env)) console.log({ event: service, answers: counts });
   }
 
   /** The service account in the secret; a relay without it cannot send to FCM. */
@@ -132,7 +145,7 @@ export class PushSender extends DurableObject<Env> {
     }
   }
 
-  private async fcmOne(item: FcmItem, counts: Record<string, number>): Promise<ApnsOutcome> {
+  private async fcmOne(item: FcmItem, counts: Record<string, number>): Promise<PushOutcome> {
     const a = this.account();
     let refused: string | undefined;
     for (let attempt = 0; ; attempt++) {
@@ -191,7 +204,7 @@ export class PushSender extends DurableObject<Env> {
     }
   }
 
-  private async one(item: ApnsItem, counts: Record<string, number>): Promise<ApnsOutcome> {
+  private async one(item: ApnsItem, counts: Record<string, number>): Promise<PushOutcome> {
     let refused: string | undefined;
     for (let attempt = 0; ; attempt++) {
       const nowS = Math.floor(this.clock() / 1000);

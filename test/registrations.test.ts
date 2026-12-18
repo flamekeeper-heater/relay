@@ -1,10 +1,11 @@
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
-import { type Env, handle } from '../src/index';
+import type { Env } from '../src/env';
+import { handle } from '../src/index';
 import { parseBearer, parseCardEnd, parseRegistration } from '../src/push/registry';
 import { parsePath } from '../src/wire';
 import { hex, sha256, toHex } from './bytes';
-import { type FakeBoardSocket, HOST, base64url, cardEnd, fakeBoard, freshIp, randomId, register, rows, storedNothing } from './fakes';
+import { base64url, cardEnd, fakeBoard, freshIp, HOST, randomId, register, registrations, storedNothing, type FakeBoardSocket } from './fakes';
 
 // The relay token of the Wi-Fi key secret 32 × 09, and its hash (PROTOCOL.md).
 const T = hex('16c1df6a87aaeae336a68c3cb93442b2246922a2edaee096e2439ee205578c0a');
@@ -41,10 +42,9 @@ describe('registration parsing', () => {
       startToken: null,
       activityToken: null,
       activityStartedAt: null,
-      iosVersion: null,
       fcm: null,
     });
-    const full = { env: 'production', device: 'f'.repeat(200), offlineAfter: 1440, startToken: '51'.repeat(128), activityToken: CARD, activityStartedAt: 1_900_000_000, iosVersion: '18.1' };
+    const full = { env: 'production', device: 'f'.repeat(200), offlineAfter: 1440, startToken: '51'.repeat(128), activityToken: CARD, activityStartedAt: 1_900_000_000 };
     expect(parseRegistration(JSON.stringify(full))).toEqual({ ...full, fcm: null });
     // A card's start goes with its token.
     expect(parseRegistration(JSON.stringify({ env: 'sandbox', startToken: START, activityStartedAt: 5 }))!.activityStartedAt).toBeNull();
@@ -69,7 +69,7 @@ describe('registration parsing', () => {
       { ...FIRST, startToken: 'aa' },
       { ...FIRST, activityToken: CARD, activityStartedAt: -1 },
       { ...FIRST, activityToken: CARD, activityStartedAt: 1.5 },
-      { ...FIRST, iosVersion: '18' },
+      { ...FIRST, iosVersion: '26.2' },
     ]) {
       const body = typeof bad === 'string' ? bad : JSON.stringify(bad);
       expect(parseRegistration(body), body).toBeNull();
@@ -93,8 +93,8 @@ describe('registration parsing', () => {
 describe('push registrations', () => {
   it('stores a registration for the slot its token matches', async () => {
     const b = await boardWith([[2, H]]);
-    expect((await register(b.id, T, { ...FIRST, startToken: START, activityToken: CARD, activityStartedAt: 7, iosVersion: '17.2' })).status).toBe(204);
-    expect(await rows(b.id, 'registration')).toEqual([
+    expect((await register(b.id, T, { ...FIRST, startToken: START, activityToken: CARD, activityStartedAt: 7 })).status).toBe(204);
+    expect(await registrations(b.id)).toEqual([
       {
         slot: 2,
         env: 'sandbox',
@@ -104,7 +104,6 @@ describe('push registrations', () => {
         start_token: START,
         activity_token: CARD,
         activity_started: 7,
-        ios: '17.2',
         no_start_run: null,
         start_env: null,
         activity_env: null,
@@ -117,19 +116,26 @@ describe('push registrations', () => {
     const b = await boardWith([[2, H]]);
     expect((await register(b.id, T, { ...FIRST, startToken: START, offlineAfter: 60 })).status).toBe(204);
     expect((await register(b.id, T, { env: 'production', device: 'bb'.repeat(32) })).status).toBe(204);
-    expect(await rows(b.id, 'registration')).toMatchObject([{ env: 'production', device: 'bb'.repeat(32), start_token: null, offline_after: 0 }]);
+    expect(await registrations(b.id)).toMatchObject([{ env: 'production', device: 'bb'.repeat(32), start_token: null, offline_after: 0 }]);
   });
 
-  it('a bad body is 400, one over 4096 bytes 413, another method 405; nothing is stored', async () => {
+  it('a bad body is 400, one over 4096 bytes 413, one with no length 411, another method 405; nothing is stored', async () => {
     const b = await boardWith([[2, H]]);
     expect((await register(b.id, T, { env: 'sandbox' })).status).toBe(400);
+    // A card that starts more than 5 minutes after the relay's now.
+    const future = Math.floor(Date.now() / 1000) + 400;
+    expect((await register(b.id, T, { ...FIRST, activityToken: CARD, activityStartedAt: future })).status).toBe(400);
+    // A streamed body has no length: the front refuses it before the board's room reads it.
+    const stream = new Blob(['x'.repeat(8000)]).stream();
+    const streamed = new Request(`https://${HOST}/v1/app/${b.id}/push`, { method: 'PUT', headers: { Authorization: `Bearer ${base64url(T)}`, 'CF-Connecting-IP': freshIp() }, body: stream });
+    expect((await handle(streamed, env as unknown as Env)).status).toBe(411);
     const big = { env: 'sandbox', device: 'a'.repeat(4068) };
     expect(JSON.stringify(big).length).toBe(4097);
     expect((await register(b.id, T, big)).status).toBe(413);
     for (const method of ['POST', 'PATCH']) expect((await register(b.id, T, FIRST, method)).status, method).toBe(405);
     expect((await register(b.id, T, null, 'DELETE', '/activity/end')).status).toBe(405);
     expect((await cardEnd(b.id, T, { reason: 'ended' })).status).toBe(400);
-    expect(await rows(b.id, 'registration')).toEqual([]);
+    expect(await registrations(b.id)).toEqual([]);
     expect(await b.quiet()).toBe(true);
   });
 
@@ -138,9 +144,10 @@ describe('push registrations', () => {
     expect((await register(b.id, randomToken(), FIRST)).status).toBe(401);
     expect((await register(b.id, randomToken(), null, 'DELETE')).status).toBe(401);
     expect((await cardEnd(b.id, randomToken(), null)).status).toBe(401);
-    const r = await handle(new Request(`https://${HOST}/v1/app/${b.id}/push`, { method: 'PUT', headers: { 'CF-Connecting-IP': freshIp() }, body: JSON.stringify(FIRST) }), env as unknown as Env);
+    const body = JSON.stringify(FIRST);
+    const r = await handle(new Request(`https://${HOST}/v1/app/${b.id}/push`, { method: 'PUT', headers: { 'CF-Connecting-IP': freshIp(), 'Content-Length': String(body.length) }, body }), env as unknown as Env);
     expect(r.status).toBe(401);
-    expect(await rows(b.id, 'registration')).toEqual([]);
+    expect(await registrations(b.id)).toEqual([]);
     expect(await b.quiet()).toBe(true);
   });
 
@@ -154,7 +161,7 @@ describe('push registrations', () => {
     const b = await boardWith([[2, H]]);
     expect((await register(b.id, T, FIRST)).status).toBe(204);
     expect((await register(b.id, T, null, 'DELETE')).status).toBe(204);
-    expect(await rows(b.id, 'registration')).toEqual([]);
+    expect(await registrations(b.id)).toEqual([]);
     expect((await register(b.id, T, null, 'DELETE')).status).toBe(204); // already gone: still fine
     expect(await b.quiet()).toBe(true);
   });
@@ -168,30 +175,33 @@ describe('push registrations', () => {
     expect((await register(b.id, T, FIRST)).status).toBe(204);
     expect((await register(b.id, other, FIRST)).status).toBe(204);
     await b.roster([[1, await sha256(other)]]);
-    expect((await rows(b.id, 'registration')).map((r) => r.slot)).toEqual([1]);
+    expect((await registrations(b.id)).map((r) => r.slot)).toEqual([1]);
   });
 
   it('a new hash in the slot deletes it (a new phone in an old phone’s slot)', async () => {
     const b = await boardWith([[2, H]]);
     expect((await register(b.id, T, FIRST)).status).toBe(204);
     await b.roster([[2, await sha256(randomToken())]]);
-    expect(await rows(b.id, 'registration')).toEqual([]);
+    expect(await registrations(b.id)).toEqual([]);
     expect((await register(b.id, T, FIRST)).status).toBe(401); // the old phone is out
   });
 
-  it('answers 501 push not available when the APNs and FCM secrets are missing', async () => {
+  it('a relay with no push service answers a PUT 501 push not available, and a DELETE 204', async () => {
     const b = await boardWith([[2, H]]);
-    const without = { ...(env as unknown as Env), APNS_KEY_P8: undefined, FCM_SERVICE_ACCOUNT: undefined };
-    const r = await handle(
-      new Request(`https://${HOST}/v1/app/${b.id}/push`, {
-        method: 'PUT',
-        headers: { Authorization: `Bearer ${base64url(T)}`, 'CF-Connecting-IP': freshIp() },
-        body: JSON.stringify(FIRST),
-      }),
-      without,
-    );
+    const without = { ...(env as unknown as Env), PUSH_SERVICES: '' };
+    const call = (method: string, body?: string) =>
+      handle(
+        new Request(`https://${HOST}/v1/app/${b.id}/push`, {
+          method,
+          headers: { Authorization: `Bearer ${base64url(T)}`, 'CF-Connecting-IP': freshIp(), ...(body ? { 'Content-Length': String(body.length) } : {}) },
+          body,
+        }),
+        without,
+      );
+    const r = await call('PUT', JSON.stringify(FIRST));
     expect(r.status).toBe(501);
     expect(await r.text()).toBe('push not available');
-    expect(await rows(b.id, 'registration')).toEqual([]);
+    expect(await registrations(b.id)).toEqual([]);
+    expect((await call('DELETE')).status).toBe(204);
   });
 });

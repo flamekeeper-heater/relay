@@ -1,8 +1,11 @@
 import { env, exports } from 'cloudflare:workers';
-import { describe, expect, it } from 'vitest';
-import { type Env, handle, limitKey } from '../src/index';
-import { SUBPROTOCOL } from '../src/wire';
-import { randomId } from './fakes';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+afterEach(() => vi.restoreAllMocks());
+import type { Env } from '../src/env';
+import { handle, limitKey } from '../src/index';
+import { Close, SUBPROTOCOL } from '../src/wire';
+import { fakeBoard, logged, randomId } from './fakes';
 
 /** A limiter that counts calls per key and never forgets (one minute, for the duration of a test). */
 class CountingLimiter {
@@ -24,6 +27,7 @@ function testEnv(): Env & { boards: CountingLimiter; apps: CountingLimiter } {
     BOARD_CONNECTS: boards as unknown as RateLimit,
     APP_CONNECTS: apps as unknown as RateLimit,
     PUSH_RATE: env.PUSH_RATE,
+    PUSH_STATS: env.PUSH_STATS,
     BUNDLE_ID: env.BUNDLE_ID,
     boards,
     apps,
@@ -59,7 +63,7 @@ describe('per-IP limits', () => {
   });
 
   it('push registration calls count with the app connects', async () => {
-    const e = testEnv(); // no APNs secrets: the relay counts each call, then answers 501
+    const e = testEnv(); // no push services: the relay counts each call, then answers 501
     const id = randomId();
     const statuses = [];
     for (let i = 0; i < 61; i++) {
@@ -107,5 +111,14 @@ describe('per-IP limits', () => {
       statuses.push(r.status);
     }
     expect(statuses).toContain(429);
+  });
+
+  it('a signed-in board that sends more than 60 relay messages in a minute is closed 1008', async () => {
+    const log = vi.spyOn(console, 'log');
+    const b = await fakeBoard();
+    await b.signIn();
+    for (let i = 0; i < 61; i++) b.send(new Uint8Array([0, 3])); // an empty ROSTER
+    expect(await b.closed).toEqual({ code: Close.policy, reason: 'flood' });
+    expect(logged(log)).toContain(JSON.stringify({ board: b.id, event: 'board closed', code: Close.policy, reason: 'flood' }));
   });
 });

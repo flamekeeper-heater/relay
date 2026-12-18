@@ -1,18 +1,18 @@
 import { runInDurableObject } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Env as RelayEnv } from '../src/index';
+import type { Env as RelayEnv } from '../src/env';
 import { TOKEN_MIN_S, TOKEN_REUSE_S } from '../src/push/apns';
 import { type PushSender, outcomeOf } from '../src/push/pushSender';
 import type { ApnsItem } from '../src/push/types';
 import { hex } from './bytes';
-import { eventually, fakeBoard, logged, register, rows, testKey } from './fakes';
+import { eventually, fakeBoard, logged, register, registrations, testKey } from './fakes';
 
 const T = hex('16c1df6a87aaeae336a68c3cb93442b2246922a2edaee096e2439ee205578c0a');
 const H = hex('d91429cfba5c46b38cfeb129eb4f263b616323ad4d7c20aeb3430d641258e834');
 const NOW = 1_900_000_000_000;
 
-const sender = () => (env as unknown as RelayEnv).PUSH.getByName('apns');
+const sender = () => (env as unknown as RelayEnv).PUSH.getByName('push');
 
 interface Seen {
   url: string;
@@ -162,6 +162,13 @@ describe('APNs sender', () => {
     }
   });
 
+  it('a key that APNs refuses fails the whole batch, and the log says so as an error', async () => {
+    const log = vi.spyOn(console, 'log');
+    await fakeApns(() => [403, 'InvalidProviderToken']);
+    expect(await send([ITEM, { ...ITEM, token: 'cc'.repeat(32) }])).toEqual(['failed', 'failed']);
+    expect(logged(log)).toContain(JSON.stringify({ event: 'apns refused the key', answers: { '403 InvalidProviderToken': 2 } }));
+  });
+
   it('a PUSH whose phone APNs calls gone loses its registration, end to end', async () => {
     await fakeApns(() => [410, 'Unregistered']);
     const b = await fakeBoard();
@@ -169,6 +176,6 @@ describe('APNs sender', () => {
     await b.roster([[2, H]]);
     expect((await register(b.id, T, { env: 'sandbox', device: 'aa'.repeat(32) })).status).toBe(204);
     b.send(new Uint8Array([0, 6, 1, 1, 2, 40, ...new Uint8Array(40).fill(7)]));
-    await eventually(async () => (await rows(b.id, 'registration')).length === 0);
+    await eventually(async () => (await registrations(b.id)).length === 0);
   });
 });

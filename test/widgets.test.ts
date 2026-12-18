@@ -1,11 +1,13 @@
+import { runInDurableObject } from 'cloudflare:test';
 import { exports } from 'cloudflare:workers';
+import type { BoardRoom } from '../src/boardRoom';
 import { describe, expect, it } from 'vitest';
 import { apnsRequest } from '../src/push/apns';
 import { parseWidgets } from '../src/push/registry';
 import { widgetRequests } from '../src/push/widgets';
 import type { ApnsItem } from '../src/push/types';
 import { concat, hex, sha256 } from './bytes';
-import { type FakeBoardSocket, HOST, alarmAt, alarmTime, base64url, eventually, fakeBoard, fakeSender, freshIp, meta, register, rows, setClock } from './fakes';
+import { alarmAt, alarmTime, base64url, eventually, fakeBoard, fakeSender, freshIp, HOST, meta, register, room, setClock, type FakeBoardSocket, widgetTokens } from './fakes';
 
 const T1 = hex('01'.repeat(32));
 const T2 = hex('02'.repeat(32));
@@ -16,6 +18,7 @@ const CARD = 'c1'.repeat(40);
 const NOW = 1_900_000_000_000;
 const NOW_S = NOW / 1000;
 const MIN = 60_000;
+const DAY = 24 * 60 * MIN;
 const RUN = 0x0102_0003;
 
 /** `00 07` ‖ event ‖ flags ‖ u32 run ‖ slots ‖ a 28-byte record of `fill`. */
@@ -80,20 +83,20 @@ describe('widget and control tokens', () => {
     const b = await board();
     expect((await widgets(b.id, T1, { env: 'sandbox', widgetToken: WIDGET, controlTokens: [CONTROL_1] })).status).toBe(204);
     expect((await widgets(b.id, T2, { env: 'production', controlTokens: [CONTROL_2] })).status).toBe(204);
-    const sorted = async () => (await rows(b.id, 'widget_token')).sort((x, y) => `${x.slot}${x.kind}`.localeCompare(`${y.slot}${y.kind}`));
+    const sorted = async () => (await widgetTokens(b.id)).sort((x, y) => `${x.slot}${x.kind}`.localeCompare(`${y.slot}${y.kind}`));
     expect(await sorted()).toEqual([
       { slot: 1, kind: 'control', token: CONTROL_1, env: 'sandbox' },
       { slot: 1, kind: 'widget', token: WIDGET, env: 'sandbox' },
       { slot: 2, kind: 'control', token: CONTROL_2, env: 'production' },
     ]);
     expect((await widgets(b.id, T1, { env: 'sandbox', widgetToken: WIDGET })).status).toBe(204);
-    expect((await rows(b.id, 'widget_token')).filter((r) => r.slot === 1)).toEqual([{ slot: 1, kind: 'widget', token: WIDGET, env: 'sandbox' }]);
+    expect((await widgetTokens(b.id)).filter((r) => r.slot === 1)).toEqual([{ slot: 1, kind: 'widget', token: WIDGET, env: 'sandbox' }]);
     expect((await register(b.id, T1, null, 'DELETE')).status).toBe(204);
-    expect((await rows(b.id, 'widget_token')).filter((r) => r.slot === 1)).toHaveLength(1);
+    expect((await widgetTokens(b.id)).filter((r) => r.slot === 1)).toHaveLength(1);
     expect((await widgets(b.id, T1, null, 'DELETE')).status).toBe(204);
-    expect((await rows(b.id, 'widget_token')).map((r) => r.slot)).toEqual([2]);
+    expect((await widgetTokens(b.id)).map((r) => r.slot)).toEqual([2]);
     await b.roster([[1, await sha256(T1)]]);
-    expect(await rows(b.id, 'widget_token')).toEqual([]);
+    expect(await widgetTokens(b.id)).toEqual([]);
   });
 
   it('answers 400 for a bad body, 401 for a token not in the roster, 405 for another method', async () => {
@@ -101,7 +104,7 @@ describe('widget and control tokens', () => {
     expect((await widgets(b.id, T1, { env: 'sandbox' })).status).toBe(400);
     expect((await widgets(b.id, hex('03'.repeat(32)), { env: 'sandbox', widgetToken: WIDGET })).status).toBe(401);
     expect((await widgets(b.id, T1, { env: 'sandbox', widgetToken: WIDGET }, 'POST')).status).toBe(405);
-    expect(await rows(b.id, 'widget_token')).toEqual([]);
+    expect(await widgetTokens(b.id)).toEqual([]);
   });
 });
 
@@ -119,7 +122,7 @@ describe('the last live record', () => {
     r = await fetchLive(b.id, T1);
     expect(r.status).toBe(200);
     expect(r.headers.get('Cache-Control')).toBe('no-store');
-    expect(await r.json()).toEqual({ record: btoa(String.fromCharCode(...new Uint8Array(28).fill(9))), event: 'start', run: RUN, receivedAt: NOW_S, online: true, lastSeen: expect.any(Number) });
+    expect(await r.json()).toEqual({ record: btoa(String.fromCharCode(...new Uint8Array(28).fill(9))), event: 'start', receivedAt: NOW_S, online: true, lastSeen: expect.any(Number) });
     expect((await fetchLive(b.id, T2)).status).toBe(204);
     // An Android phone's FCM registration gets it too.
     expect((await register(b.id, T2, { fcm: `fcm:${'a'.repeat(40)}` })).status).toBe(204);
@@ -132,7 +135,47 @@ describe('the last live record', () => {
     await eventually(async () => (await meta(b.id, 'last_seen')) === NOW_S + 1);
     expect(await (await fetchLive(b.id, T1)).json()).toMatchObject({ event: 'start', online: false, lastSeen: NOW_S + 1 });
   });
+
+  it("is deleted when the run's final card goes and no phone reads it; a phone with widgets keeps it", async () => {
+    const plain = await board();
+    await fakeSender(plain.id);
+    plain.send(live(2, 9));
+    await eventually(async () => (await meta(plain.id, 'live_end_until')) === NOW_S + 300);
+    await alarmAt(plain.id, NOW + 5 * MIN);
+    expect(await record(plain.id)).toBeNull();
+    expect(await meta(plain.id, 'live_end_until')).toBeNull();
+
+    const read = await board();
+    await widgets(read.id, T1, { env: 'sandbox', widgetToken: WIDGET });
+    await fakeSender(read.id);
+    read.send(live(2, 9));
+    await eventually(async () => (await meta(read.id, 'live_end_until')) === NOW_S + 300);
+    await alarmAt(read.id, NOW + 5 * MIN);
+    expect(await record(read.id)).not.toBeNull();
+  });
+
+  it('goes 90 days after the board was last seen; the phones stay until 400 days, then the room answers 401', async () => {
+    const b = await board();
+    await widgets(b.id, T1, { env: 'sandbox', widgetToken: WIDGET });
+    await fakeSender(b.id);
+    b.send(live(0, 9));
+    await eventually(async () => (await record(b.id)) !== null);
+    b.ws.close(1000);
+    await b.closed;
+    await eventually(async () => (await meta(b.id, 'last_seen')) !== null);
+    const seen = (await meta(b.id, 'last_seen'))! * 1000;
+    await alarmAt(b.id, seen + 90 * DAY);
+    expect(await record(b.id)).toBeNull();
+    expect((await fetchLive(b.id, T1)).status).toBe(204);
+    await alarmAt(b.id, seen + 400 * DAY);
+    expect((await fetchLive(b.id, T1)).status).toBe(401);
+  });
 });
+
+/** The room's last live record, or null. */
+function record(id: string): Promise<Uint8Array | null> {
+  return runInDurableObject(room(id), (o: BoardRoom) => o.store.record());
+}
 
 describe('widget and control pushes', () => {
   it('carry no data: widgets with no priority, a 15-minute expiry and a collapse id; controls at 10, expiring at once', () => {
@@ -190,10 +233,10 @@ describe('widget and control pushes', () => {
     const sender = await fakeSender(b.id, (i) => (i.token === WIDGET ? 'gone' : i.env === 'sandbox' ? 'gone' : 'sent'));
     b.send(live(0, 1, { slots: 0b110 }));
     await eventually(async () => (await sender.items()).length === 4);
-    expect(await rows(b.id, 'widget_token')).toEqual([{ slot: 1, kind: 'control', token: CONTROL_1, env: 'production' }]);
+    expect(await widgetTokens(b.id)).toEqual([{ slot: 1, kind: 'control', token: CONTROL_1, env: 'production' }]);
   });
 
-  it('say lost contact at 10 minutes and the board\'s return, with no card anywhere', async () => {
+  it('say lost contact at 6 minutes and the board\'s return, with no card anywhere', async () => {
     const b = await board();
     await widgets(b.id, T1, { env: 'sandbox', widgetToken: WIDGET });
     await register(b.id, T2, { env: 'sandbox', activityToken: null, startToken: CARD });
@@ -205,8 +248,8 @@ describe('widget and control pushes', () => {
     b.ws.close(1000);
     await b.closed;
     await eventually(async () => (await meta(b.id, 'last_seen')) === NOW_S + 1);
-    expect(await alarmTime(b.id)).toBe(NOW + 1000 + 10 * MIN);
-    await alarmAt(b.id, NOW + 1000 + 10 * MIN);
+    expect(await alarmTime(b.id)).toBe(NOW + 1000 + 6 * MIN);
+    await alarmAt(b.id, NOW + 1000 + 6 * MIN);
     expect((await sent(sender)).slice(before)).toEqual(['widgets a1']);
     expect(await alarmTime(b.id)).not.toBe(NOW + 1000 + 60 * MIN);
     // The board is back at 16 minutes: after the 5-minute gap, so it goes immediately.

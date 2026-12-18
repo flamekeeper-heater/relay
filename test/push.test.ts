@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apnsForBlob } from '../src/push/apnsMessage';
 import { decodePush } from '../src/wire';
 import { concat, hex, sha256, toHex } from './bytes';
-import { type FakeBoardSocket, eventually, fakeBoard, fakeSender, logged, register, rows, setClock } from './fakes';
+import { eventually, fakeBoard, fakeSender, logged, register, registrations, setClock, type FakeBoardSocket } from './fakes';
 
 // The test vectors in PROTOCOL.md: a class 1 PUSH for slot 2, and its blob.
 const PUSH_MESSAGE =
@@ -169,8 +169,8 @@ describe('PUSH fan-out', () => {
     const b = await boardWithPhones();
     const sender = await fakeSender(b.id, (i) => (i.token === DEVICE_1 ? 'gone' : 'sent'));
     b.send(pushMessage(1, [[1, blob(1)], [2, blob(2)]]));
-    await eventually(async () => (await rows(b.id, 'registration')).length === 1);
-    expect((await rows(b.id, 'registration')).map((r) => r.slot)).toEqual([2]);
+    await eventually(async () => (await registrations(b.id)).length === 1);
+    expect((await registrations(b.id)).map((r) => r.slot)).toEqual([2]);
     expect((await sender.items()).length).toBe(2);
   });
 
@@ -180,7 +180,7 @@ describe('PUSH fan-out', () => {
     b.send(pushMessage(2, [[1, blob(1)], [2, blob(2)]]));
     await eventually(async () => (await sender.items()).length === 2);
     expect(await b.quiet()).toBe(true);
-    expect((await rows(b.id, 'registration')).map((r) => r.slot)).toEqual([1, 2]);
+    expect((await registrations(b.id)).map((r) => r.slot)).toEqual([1, 2]);
   });
 
   it('drops a PUSH over 20 a minute but never a class 3', async () => {
@@ -220,7 +220,7 @@ describe('PUSH fan-out', () => {
     b.send(pushMessage(1, [[2, blob(2)]]));
     await eventually(() => logged(log).some((l) => l.includes('"outcome":"failed"')));
     expect(logged(log).some((l) => l.includes('apns failed'))).toBe(true);
-    expect((await rows(b.id, 'registration')).length).toBe(2);
+    expect((await registrations(b.id)).length).toBe(2);
     expect(await b.quiet()).toBe(true);
   });
 });

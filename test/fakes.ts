@@ -5,7 +5,7 @@ import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { base32, boardIdOf } from '../src/boardId';
 import { base64url } from '../src/bytes';
 import type { BoardRoom } from '../src/boardRoom';
-import type { ApnsItem, ApnsOutcome } from '../src/push/types';
+import type { ApnsItem, PushOutcome, Registration, WidgetToken } from '../src/push/types';
 import { Op, SUBPROTOCOL, authSignedBytes } from '../src/wire';
 import type { MetaKey } from '../src/store';
 import { concat, toHex } from './bytes';
@@ -34,7 +34,7 @@ export interface FakeBoardSocket extends FakeSocket {
   id: string;
   publicKey: Uint8Array;
   keys: CryptoKeyPair;
-  /** Answers the relay's CHALLENGE and resolves when the room accepts the AUTH. */
+  /** Answers the relay's CHALLENGE and resolves when the relay answers READY. */
   signIn(): Promise<void>;
   /** The AUTH message for a challenge, signed over `host`. */
   auth(challenge: Uint8Array, host?: string): Promise<Uint8Array>;
@@ -160,6 +160,8 @@ export async function fakeBoard(
       const c = await s.next();
       if (c[0] !== 0 || c[1] !== Op.challenge || c.length !== 34) throw new Error('expected CHALLENGE');
       s.send(await auth(c.subarray(2)));
+      const ready = await s.next();
+      if (ready[0] !== 0 || ready[1] !== Op.ready || ready.length !== 2) throw new Error('expected READY');
       await eventually(() => signedIn(id));
     },
     async roster(entries) {
@@ -178,10 +180,11 @@ export async function fakeApp(id: string, token?: Uint8Array): Promise<FakeAppSo
 
 /** A phone's push registration call: `PUT` (or `DELETE`) `/v1/app/<id>/push` with its relay token. */
 export function register(id: string, token: Uint8Array, body: object | null, method = 'PUT', path = ''): Promise<Response> {
+  const text = body === null ? undefined : JSON.stringify(body);
   return exports.default.fetch(`https://${HOST}/v1/app/${id}/push${path}`, {
     method,
-    headers: { Authorization: `Bearer ${base64url(token)}`, 'CF-Connecting-IP': freshIp() },
-    body: body === null ? undefined : JSON.stringify(body),
+    headers: { Authorization: `Bearer ${base64url(token)}`, 'CF-Connecting-IP': freshIp(), ...(text === undefined ? {} : { 'Content-Length': String(new TextEncoder().encode(text).length) }) },
+    body: text,
   });
 }
 
@@ -198,7 +201,7 @@ export function logged(spy: { mock: { calls: unknown[][] } }): string[] {
 /** Puts a recording APNs sender in the room; it answers `answer(item)` (default 'sent') per item. */
 export async function fakeSender(
   id: string,
-  answer: (item: ApnsItem) => ApnsOutcome = () => 'sent',
+  answer: (item: ApnsItem) => PushOutcome = () => 'sent',
 ): Promise<{ items(): Promise<ApnsItem[]> }> {
   const sent: ApnsItem[] = [];
   await runInDurableObject(room(id), (o: BoardRoom) => {
@@ -250,6 +253,16 @@ export function rows(id: string, table: string): Promise<Record<string, SqlStora
     const exists = state.storage.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, table).toArray();
     return exists.length ? state.storage.sql.exec(`SELECT * FROM ${table}`).toArray() : [];
   });
+}
+
+/** The room's push registrations, one row per slot, as the relay reads them. */
+export function registrations(id: string): Promise<Registration[]> {
+  return runInDurableObject(room(id), (o: BoardRoom) => o.store.registrations());
+}
+
+/** The room's widget and control tokens. */
+export function widgetTokens(id: string): Promise<WidgetToken[]> {
+  return runInDurableObject(room(id), (o: BoardRoom) => o.store.widgetTokens());
 }
 
 /** The room's own tables (not the runtime's). */
