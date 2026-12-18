@@ -180,7 +180,8 @@ live cards and no widget pushes.
 
 The board sends one plain live record, the same for every phone, in a LIVE on a run's start, its
 changes (a heartbeat every 120 s) and its end, each with the run's id and the slots of the phones
-it is for. The relay forwards every LIVE it gets (the board paces them) and starts every card: per
+it is for. The record ends with the board's signature, which the phones check (the firmware's
+PROTOCOL.md, "Live card"); the relay passes it on with the record. The relay forwards every LIVE it gets (the board paces them) and starts every card: per
 registered phone in the slots, an APNs request with `apns-push-type: liveactivity` and topic
 `BUNDLE_ID` + `.push-type.liveactivity`. It keeps the board's last record for lost contact and a
 late end:
@@ -237,7 +238,7 @@ The firmware and the app test against the same values.
 | SHA-256(T) | `d91429cfba5c46b38cfeb129eb4f263b616323ad4d7c20aeb3430d641258e834` |
 | signed bytes (challenge `01` × 32, host `relay.flamekeeper.app`) | `666b312072656c617920626f61726401010101010101010101010101010101010101010101010101010101010101011572656c61792e666c616d656b65657065722e617070` |
 | ROSTER (slot 2) | `000302d91429cfba5c46b38cfeb129eb4f263b616323ad4d7c20aeb3430d641258e834` |
-| LIVE start (slot 2, run 42, a dummy record `d0`…`eb` of 28 bytes; the firmware's has 29, and the relay does not read it) | `000700012a00000004d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaeb` |
+| LIVE start (slot 2, run 42, a dummy record `d0`…`eb` of 28 bytes; the firmware's is 93, and the relay does not read it) | `000700012a00000004d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaeb` |
 | LIVE update | `000701002a00000004d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaeb` |
 | LIVE end (fault end) | `000702032a00000004d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaeb` |
 | PUSH (class 1, slot 2) | `000601010253c0c1c2c3c4c5c6c7c8c9cacb4876b3e19822be890adb585de818669c2c976e95c2954fd98602d395ed91fa37070d498a90e599316ce1c94aa597c5658e883dca81b7903a416591331330ae3f75cf565b785d73` |
