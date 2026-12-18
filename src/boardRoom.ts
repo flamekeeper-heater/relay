@@ -452,9 +452,9 @@ export class BoardRoom extends DurableObject<Env> {
   }
 
   /**
-   * A phone's `GET` of the board's last live record, for its widgets. Only a phone with widget or
-   * control tokens gets it (its live card and widgets switch is on). Other phones get 204, and all
-   * phones get 204 before the first LIVE.
+   * A phone's `GET` of the board's last live record, for its widgets. Only an iPhone with widget or
+   * control tokens (its live card and widgets switch is on) or an Android phone with an FCM
+   * registration gets it. Other phones get 204, and all phones get 204 before the first LIVE.
    */
   private async liveCall(request: Request): Promise<Response> {
     if (request.method !== 'GET') return reply(405, 'Method not allowed', { Allow: 'GET' });
@@ -469,7 +469,7 @@ export class BoardRoom extends DurableObject<Env> {
     const noStore = { 'Cache-Control': 'no-store' };
     const last = this.store.liveLast();
     const record = this.store.record();
-    const on = this.store.widgetTokens().some((t) => t.slot === slot);
+    const on = this.store.widgetTokens().some((t) => t.slot === slot) || this.store.registration(slot)?.fcm != null;
     if (!last || !record || !on) return new Response(null, { status: 204, headers: noStore });
     const body = {
       record: base64(record),

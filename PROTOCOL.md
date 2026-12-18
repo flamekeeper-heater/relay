@@ -196,7 +196,8 @@ widgets" switch is on: `PUT /v1/app/<id>/push/widgets` with `{env, widgetToken?,
 clear them; a roster change drops them. `GET /v1/app/<id>/live` answers such a phone with the board's
 last record, kept until the next LIVE: `{record: base64, event: "start"|"update"|"end", run,
 receivedAt, online, lastSeen}` (UTC seconds; while online, `lastSeen` is within about two minutes), `Cache-Control:
-no-store`; 204 to a phone without such tokens or before any LIVE, 401 outside the roster. To every
+no-store`. An Android phone with an `fcm` registration gets the same answer; it reads it on its own
+schedule and gets no push for it. 204 to any other phone or before any LIVE, 401 outside the roster. To every
 slot with such tokens, whatever the LIVE's slots, the relay sends `{"aps": {"content-changed": true}}`
 (topic `BUNDLE_ID` + `.push-type.widgets`, no priority, expiring in 900 s, collapse id `<board
 id>-widgets`; `.push-type.controls` at priority 10, expiration 0) on a run's start and end, on an

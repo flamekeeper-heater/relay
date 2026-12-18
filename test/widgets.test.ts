@@ -106,7 +106,7 @@ describe('widget and control tokens', () => {
 });
 
 describe('the last live record', () => {
-  it('is served to a phone with widget tokens; 204 before any LIVE or to a phone without; 401 outside the roster', async () => {
+  it('is served to a phone with widget tokens or an FCM registration; 204 before any LIVE or to a phone without; 401 outside the roster', async () => {
     const b = await board();
     await widgets(b.id, T1, { env: 'sandbox', widgetToken: WIDGET });
     let r = await fetchLive(b.id, T1);
@@ -121,6 +121,9 @@ describe('the last live record', () => {
     expect(r.headers.get('Cache-Control')).toBe('no-store');
     expect(await r.json()).toEqual({ record: btoa(String.fromCharCode(...new Uint8Array(28).fill(9))), event: 'start', run: RUN, receivedAt: NOW_S, online: true, lastSeen: expect.any(Number) });
     expect((await fetchLive(b.id, T2)).status).toBe(204);
+    // An Android phone's FCM registration gets it too.
+    expect((await register(b.id, T2, { fcm: `fcm:${'a'.repeat(40)}` })).status).toBe(204);
+    expect((await fetchLive(b.id, T2)).status).toBe(200);
     expect((await fetchLive(b.id, hex('03'.repeat(32)))).status).toBe(401);
     expect((await fetchLive(b.id, T1, 'POST')).status).toBe(405);
     await setClock(b.id, NOW + 1000);
