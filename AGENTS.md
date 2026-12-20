@@ -21,8 +21,10 @@ npx wrangler deploy --dry-run     # checks the bundle; deploys nothing
   device tokens or client addresses. Invocation logs stay off in `wrangler.jsonc`.
 - **The wire format is shared** with the firmware and the app. A change to a message, close code,
   limit or test vector in PROTOCOL.md is a protocol change: update PROTOCOL.md and the tests
-  together, and say so in the commit message. Until the app's first release, protocols change in
-  place, without version bumps or compatibility shims.
+  together, and say so in the commit message.
+- **Backward compatibility is required.** The relay keeps working with boards and apps on any 1.x
+  version. Its wire format, close codes, HTTP API and push registrations change only by adding: new
+  opcodes, new close codes, new optional fields. Nothing that shipped is changed or removed.
 - **Never deploy** (`wrangler deploy` or `wrangler secret put`) unless you are asked to: the routes
   in `wrangler.jsonc` are the official relay's.
 - **No secrets in the repository.** APNs keys are Worker secrets; local ones go in `.dev.vars`,
