@@ -31,7 +31,7 @@ export type MetaKey =
   | 'widgets_due';
 
 /** The board's last LIVE without its record, for `GET /v1/app/<id>/live`. */
-export interface LiveLast {
+interface LiveLast {
   event: 0 | 1 | 2;
   /** When the relay got it, UTC seconds. */
   at: number;

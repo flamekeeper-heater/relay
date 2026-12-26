@@ -19,10 +19,11 @@ Wi-Fi key, so nothing new is exchanged when pairing.
 
 For push notifications the board decides what to send, filters it per phone and encrypts one blob
 per phone. The relay adds the phone's device token and hands the request to Apple's push service
-(APNs), or for an Android phone to Firebase Cloud Messaging (FCM). It also tells phones, if they asked, when their heater has been offline for a while. Live
-cards (iOS Live Activities) are the exception: the board sends the card's content once, not sealed,
-and the relay sends it to each phone's card, starts a card on phones that want one, renews cards
-before iOS ends them at 8 hours and greys them out when it loses the board.
+(APNs), or for an Android phone to Firebase Cloud Messaging (FCM). It also tells phones, if they
+asked, when their heater has been offline for a while. Live cards (iOS Live Activities) are the
+exception: the board sends the card's content once, not sealed, and the relay sends it to each
+phone's card, starts a card on phones that want one, renews cards before iOS ends them at 8 hours
+and greys them out when it loses the board.
 
 What the relay keeps: per board, the list of phone token hashes, when it was last seen, the
 phones' push registrations, and the board's last live record, which it gives back to the paired
@@ -66,16 +67,17 @@ its daily limits. A connected board wakes its room about once a minute.
 
    The first deploy creates the custom domain's DNS record. `https://<your host>/v1/version`
    then answers with the commit and the push services.
-3. In the app, open Settings, About and tap the version seven times. In Developer options, set
+3. In the app, open Settings, About and tap the Board row seven times. In Developer options, set
    "Relay server" to your host. Turn on "Reach from anywhere" in the heater's settings: it shows
    "Connected" when the board has signed in to your relay.
 
-That gives remote control. Remote support access works only through the official relay. **Push notifications are optional:** on iPhone they need an Apple
-developer account and the app's bundle id (`BUNDLE_ID` in `wrangler.jsonc`), on Android the app's
-Firebase project, so the official app's notifications only work through the official relay. Without
-the three APNs secrets the relay answers an iPhone's push registration with 501 `push not
-available`, and without the FCM secret an Android phone's; the app shows that notifications need
-the official relay. To set them:
+That gives remote control. Remote support access works only through the official relay.
+
+**Push notifications are optional:** on iPhone they need an Apple developer account and the app's
+bundle id (`BUNDLE_ID` in `wrangler.jsonc`), on Android the app's Firebase project, so the official
+app's notifications only work through the official relay. Without the three APNs secrets the relay
+answers an iPhone's push registration with 501 `push not available`, and without the FCM secret an
+Android phone's; the app shows that notifications need the official relay. To set them:
 
 ```bash
 npx wrangler secret put APNS_KEY_P8     # the .p8 key file's contents

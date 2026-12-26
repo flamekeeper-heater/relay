@@ -95,7 +95,7 @@ function parseFcmRegistration(o: Record<string, unknown>): RegistrationBody | nu
 }
 
 /** The most control tokens a phone registers (one per control kind). */
-export const CONTROL_TOKENS_MAX = 4;
+const CONTROL_TOKENS_MAX = 4;
 
 /** What a widgets PUT registers: the slot's widget token and control tokens, all replaced. */
 export interface WidgetsBody {

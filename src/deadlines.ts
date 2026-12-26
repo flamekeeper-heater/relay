@@ -15,7 +15,7 @@ const DAY_MS = 24 * 3600 * 1000;
 export const LOST_UPDATE_S = 360;
 export const LOST_END_S = 3600;
 
-export type DeadlineKind =
+type DeadlineKind =
   /** A socket that did not authenticate in time. */
   | 'signIn'
   /** The signed-in board, or an admitted phone, sent no keepalive. */
@@ -31,7 +31,7 @@ export type DeadlineKind =
   | 'lost'
   | 'forget';
 
-export interface Deadline {
+interface Deadline {
   kind: DeadlineKind;
   atMs: number;
 }

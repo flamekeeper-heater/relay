@@ -33,11 +33,11 @@
     { "tag": "v2", "new_sqlite_classes": ["PushSender"] }
   ],
 
-  // Connects per client address each minute (Workers rate limiting). A namespace_id must be unique
-  // in the Cloudflare account: change these if another Worker in the account uses them.
-  // The push sender's answer counts, for a daily check that pushes go out (no board id, no token).
+  // The push sender's answer counts, for a check that pushes go out (no board id, no token).
   "analytics_engine_datasets": [{ "binding": "PUSH_STATS", "dataset": "flamekeeper_push" }],
 
+  // Connects per client address each minute (Workers rate limiting). A namespace_id must be unique
+  // in the Cloudflare account: change these if another Worker in the account uses them.
   "ratelimits": [
     { "name": "BOARD_CONNECTS", "namespace_id": "4001", "simple": { "limit": 20, "period": 60 } },
     { "name": "APP_CONNECTS", "namespace_id": "4002", "simple": { "limit": 60, "period": 60 } },

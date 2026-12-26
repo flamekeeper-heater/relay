@@ -1,7 +1,7 @@
 // What the board's room keeps per phone and what it gives the push sender.
 
 export type ApnsEnv = 'sandbox' | 'production';
-export type PushType = 'alert' | 'liveactivity' | 'widgets' | 'controls';
+type PushType = 'alert' | 'liveactivity' | 'widgets' | 'controls';
 
 /** The JSON body of one APNs request. */
 export type ApnsPayload = Record<string, unknown>;

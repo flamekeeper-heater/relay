@@ -12,7 +12,7 @@ import { LIVE_EVENT_NAMES, LiveEvent, decodeLive, decodePush } from '../wire';
 /** The class of a PUSH that is never limited (a CO alarm). */
 const ALARM_CLASS = 3;
 /** How long APNs and FCM keep a push for a phone that is off: a phone off overnight still gets it. */
-export const PUSH_EXPIRY_S = 86_400;
+const PUSH_EXPIRY_S = 86_400;
 
 /**
  * A PUSH from the board: one item per blob whose slot registered a device or FCM token. The relay

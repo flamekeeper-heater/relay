@@ -10,7 +10,7 @@ export const SUBPROTOCOL = 'flamekeeper-relay.v1';
  * A board's socket, a phone's socket, a phone's push registration call, its "card ended" call, its
  * widget and control token call, or its fetch of the board's last live record.
  */
-export type Role = 'board' | 'app' | 'push' | 'cardEnd' | 'widgets' | 'live';
+type Role = 'board' | 'app' | 'push' | 'cardEnd' | 'widgets' | 'live';
 
 const PATH = /^\/v1\/(board|app)\/([a-z2-7]{26})(\/push(\/activity\/end|\/widgets)?|\/live)?$/;
 
